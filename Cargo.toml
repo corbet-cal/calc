@@ -1,0 +1,22 @@
+[package]
+name = "calc"
+version = "0.1.0"
+edition = "2024"
+description = "Calendar command line and MCP server: calendars, events, free times and hours, read only"
+license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
+publish = false
+
+[dependencies]
+# The family's nouns, and the shared JMAP client of the mail tools.
+cal = { git = "https://git.corbet.ch/corbet-cal/cal.git", rev = "4511b65fc93effda2a1bb3210c3edbd361f5afc7" }
+cali = { git = "https://git.corbet.ch/corbet-cal/cali.git", rev = "3d3200498fc1fbd69271ab0362104a52c14d760e" }
+calz = { git = "https://git.corbet.ch/corbet-cal/calz.git", rev = "07ec0c6dfaa159050c7ff8ab1049e9919c93e853" }
+cmll = { git = "https://git.corbet.ch/corbet-mail/cmll.git", rev = "6e0f95521414d2010f9ed875052c34a35addaee5" }
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+jiff = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+
+[workspace]
