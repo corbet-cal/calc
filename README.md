@@ -43,10 +43,12 @@ address = "alex@example.org"      # optional: you, to know what you declined
 
 ## Sign in instead of a password
 
-Where a JMAP server takes tokens of an identity provider, give the source these in place of `user` and `password` (both together are refused):
+Where a JMAP server takes tokens of an identity provider, its source has `issuer` and `client` in place of `user` and `password` (both together are refused). `url` and `accounts` are needed as before; a whole source:
 
 ```toml
+[[source]]
 url = "https://mail.example.org"
+accounts = ["alex@example.org"]
 issuer = "https://id.example.org"
 client = "a-client-id"               # of a public client with the device grant
 # session = "session.json"           # else the one file the tools share
@@ -126,7 +128,10 @@ only cancelled and declined events.
   or empty line, line ends of different kinds, an unknown component); see
   `not_carried`;
 - a source could not be read again while `calc mcp` was running. The answer then
-  comes from what was read before, with its time, under `stale`.
+  comes from what was read before, with its time, under `stale`. After a
+  failure about who is asking (signed out, the sign-in ended, another person
+  signed in, or a signed-in person refused by the server) an answer kept from
+  before is not given: the answer is that failure.
 
 It is not a proof. A file that was changed into another valid file (a different
 digit in a time, a whole event or a whole `DTEND` line gone) cannot be told from

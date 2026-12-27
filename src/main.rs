@@ -1,7 +1,7 @@
 use calc::answer::{Calc, Query};
 use calc::config::Kind;
 use calc::file::IcsFile;
-use calc::jmap::Jmap;
+use calc::jmap::{Jmap, Later};
 use calc::signin::{self, Provider, SignedJmap};
 use calc::source::Source;
 use calc::{Result, config, mcp};
@@ -126,13 +126,15 @@ fn plain(value: &Value) {
 
 /// The sign-in settings of one source, its session file beside the configuration.
 fn signed_in(
-    beside: &std::path::Path,
+    config: &std::path::Path,
     issuer: &str,
     client: &str,
     session: Option<&std::path::Path>,
     scopes: Option<&[String]>,
 ) -> Provider {
+    let beside = config.parent().unwrap_or(std::path::Path::new("."));
     Provider {
+        config: config.to_owned(),
         issuer: issuer.to_owned(),
         client: client.to_owned(),
         session: session.map(|file| beside.join(file)),
@@ -154,7 +156,7 @@ fn number_of(settings: &config::Config, index: usize) -> Option<usize> {
 /// The first server with a provider, of those with this `url` and number.
 fn provider<'a>(
     settings: &'a config::Config,
-    beside: &std::path::Path,
+    config: &std::path::Path,
     url: Option<&str>,
     number: Option<usize>,
 ) -> Result<(&'a str, Provider)> {
@@ -170,7 +172,7 @@ fn provider<'a>(
             && url.is_none_or(|u| u == found)
             && number.is_none_or(|n| n == i + 1)
         {
-            let mut provider = signed_in(beside, issuer, client, session, scopes);
+            let mut provider = signed_in(config, issuer, client, session, scopes);
             provider.number = number_of(settings, i);
             return Ok((found, provider));
         }
@@ -193,10 +195,10 @@ fn sign_in(url: &str, provider: &Provider) -> Result<()> {
     };
     let path = provider
         .file()
-        .map_err(|e| signin::said(&e, "calc sign-in"))?;
+        .map_err(|e| signin::said(&e, &provider.command(url)))?;
     let pending = SignIn::new(&provider.issuer, &provider.client, &scopes, url)
         .start(&path)
-        .map_err(|e| signin::said(&e, "calc sign-in"))?;
+        .map_err(|e| signin::said(&e, &provider.command(url)))?;
     println!(
         "Open {} and enter the code {}",
         printable(pending.address()),
@@ -204,7 +206,7 @@ fn sign_in(url: &str, provider: &Provider) -> Result<()> {
     );
     pending
         .wait()
-        .map_err(|e| signin::said(&e, "calc sign-in"))?;
+        .map_err(|e| signin::said(&e, &provider.command(url)))?;
     println!("Signed in.");
     Ok(())
 }
@@ -216,7 +218,7 @@ fn sign_out(url: &str, provider: &Provider) -> Result<()> {
             println!("Not signed in.");
             return Ok(());
         }
-        other => other.map_err(|e| signin::said(&e, "calc sign-in"))?,
+        other => other.map_err(|e| signin::said(&e, &provider.command(url)))?,
     };
     // The file may be shared: the session of another program is not this one's to end.
     let Ok(session) = session.only_for(&provider.issuer, &provider.client) else {
@@ -226,7 +228,7 @@ fn sign_out(url: &str, provider: &Provider) -> Result<()> {
     };
     let outcome = session
         .sign_out()
-        .map_err(|e| signin::said(&e, "calc sign-in"))?;
+        .map_err(|e| signin::said(&e, &provider.command(url)))?;
     match outcome {
         Revocation::Revoked => println!("Signed out."),
         Revocation::NotOffered => println!(
@@ -244,17 +246,25 @@ fn run(cli: Cli) -> Result<()> {
     let path = config::locate(cli.config)?;
     let settings = config::load(&path)?;
     let beside = path.parent().unwrap_or(std::path::Path::new("."));
+    // for the advice, which may be followed from another folder than this one
+    let full = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
     match &cli.command {
         Command::SignIn { server, source } => {
-            let (url, provider) = provider(&settings, beside, server.as_deref(), *source)?;
+            let (url, provider) = provider(&settings, &full, server.as_deref(), *source)?;
             return sign_in(url, &provider);
         }
         Command::SignOut { server, source } => {
-            let (url, provider) = provider(&settings, beside, server.as_deref(), *source)?;
+            let (url, provider) = provider(&settings, &full, server.as_deref(), *source)?;
             return sign_out(url, &provider);
         }
         _ => {}
     }
+    // Where a source has a sign-in, a password source that fails must not end the program before
+    // that one was asked whether its person is still there. Without one it fails at the start.
+    let at_first_question = settings
+        .source
+        .iter()
+        .any(|s| matches!(s.kind(), Ok(Kind::Provider { .. })));
     let mut sources: Vec<Box<dyn Source>> = Vec::new();
     for (i, s) in settings.source.iter().enumerate() {
         sources.push(match s.kind()? {
@@ -264,8 +274,18 @@ fn run(cli: Cli) -> Result<()> {
                 password,
                 accounts,
             } => {
-                let password = config::secret(password, &path)?;
-                Box::new(Jmap::connect(url, user, password, accounts)?)
+                let (url, user) = (url.to_owned(), user.to_owned());
+                let (password, accounts) = (password.to_owned(), accounts.to_vec());
+                let path = path.clone();
+                let connect = move || {
+                    let password = config::secret(&password, &path)?;
+                    Jmap::connect(&url, &user, password, &accounts)
+                };
+                if at_first_question {
+                    Box::new(Later::new(connect))
+                } else {
+                    Box::new(connect()?)
+                }
             }
             Kind::Provider {
                 url,
@@ -276,7 +296,7 @@ fn run(cli: Cli) -> Result<()> {
                 accounts,
             } => {
                 // of this very source: two on one server may sign in differently
-                let mut provider = signed_in(beside, issuer, client, session, scopes);
+                let mut provider = signed_in(&full, issuer, client, session, scopes);
                 provider.number = number_of(&settings, i);
                 Box::new(SignedJmap::new(url, &provider, accounts))
             }

@@ -69,6 +69,40 @@ impl Jmap {
     }
 }
 
+/// A server that is connected to at the first question, and again at the next one while that fails:
+/// its failure is then one of a question, beside those of the other sources, and does not end the
+/// program before they were asked.
+pub struct Later<F> {
+    connect: F,
+    server: Option<Jmap>,
+}
+
+impl<F: FnMut() -> Result<Jmap>> Later<F> {
+    pub fn new(connect: F) -> Later<F> {
+        Later {
+            connect,
+            server: None,
+        }
+    }
+
+    fn server(&mut self) -> Result<&mut Jmap> {
+        Ok(match &mut self.server {
+            Some(server) => server,
+            none => none.insert((self.connect)()?),
+        })
+    }
+}
+
+impl<F: FnMut() -> Result<Jmap>> Source for Later<F> {
+    fn state(&mut self) -> Result<String> {
+        self.server()?.state()
+    }
+
+    fn read(&mut self) -> Result<Data> {
+        self.server()?.read()
+    }
+}
+
 impl Source for Jmap {
     fn state(&mut self) -> Result<String> {
         let mut out = String::new();

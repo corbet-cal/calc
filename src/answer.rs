@@ -240,8 +240,10 @@ impl Calc {
     /// What each source that changed its state holds now; nothing is taken over here.
     fn read_changed(&mut self) -> Result<Vec<Option<Loaded>>> {
         let mut out = Vec::new();
-        // Every source is asked, also after one has failed: only so does one that was signed out,
-        // or signed in by another person, get to say it.
+        // Where a source has a sign-in, every source is asked, also after one has failed: only so
+        // does one that was signed out, or signed in by another person, get to say it. Without one
+        // the first failure ends the question, so that the others are not asked in vain.
+        let ask_all = self.sources.iter().any(|s| s.signs_in());
         let mut failed: Option<Error> = None;
         for (i, source) in self.sources.iter_mut().enumerate() {
             let held = self.held.get(i).map(|l| l.state.as_str());
@@ -257,6 +259,7 @@ impl Calc {
                     out.push(None);
                     continue;
                 }
+                Err(e) if !ask_all => return Err(e),
                 Err(e) => {
                     // the first failure is told, unless a later one is about who is asking
                     if failed.is_none() || e.1 == Cause::Person {

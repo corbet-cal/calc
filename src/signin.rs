@@ -9,7 +9,8 @@ use crate::source::{Data, Source};
 use crate::{Cause, Error, Result};
 use cmll::Login;
 use cmll::signin::{Session, default_path};
-use std::path::PathBuf;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 
 /// `offline_access` is what providers give a refresh token for; `email` and `profile` are what a
 /// server commonly finds the person's account by.
@@ -25,19 +26,65 @@ pub struct Provider {
     pub scopes: Option<Vec<String>>,
     /// The number of the `[[source]]`, counted from 1, where another one has the same `url`.
     pub number: Option<usize>,
+    /// The configuration this source is in, as a full path: the advice names it, as without it
+    /// the command may read another one.
+    pub config: PathBuf,
 }
 
 impl Provider {
     /// The command that signs in for this very source.
-    fn command(&self, url: &str) -> String {
+    pub fn command(&self, url: &str) -> String {
+        let config = shell_word(&self.config);
         let number = self.number.map(|n| format!(" --source {n}"));
-        format!("calc sign-in --server {url}{}", number.unwrap_or_default())
+        format!(
+            "calc sign-in --server {url} --config {config}{}",
+            number.unwrap_or_default()
+        )
     }
 
     pub fn file(&self) -> cmll::Result<PathBuf> {
         match &self.session {
             Some(path) => Ok(path.clone()),
             None => default_path(),
+        }
+    }
+}
+
+/// A path as one word of a command to copy into a shell: bare where that is safe, else quoted.
+/// Control characters are written as escapes (`$'...'`), so that none reaches a terminal.
+fn shell_word(path: &Path) -> String {
+    // a backslash separates folders on Windows and escapes elsewhere
+    let plain = |c: char| {
+        c.is_ascii_alphanumeric() || "/._-+=:@,%".contains(c) || cfg!(windows) && c == '\\'
+    };
+    match path.to_str() {
+        Some(text) if !text.is_empty() && text.chars().all(plain) => text.to_owned(),
+        // a Windows path holds neither a double quote nor a control character
+        Some(text) if cfg!(windows) => format!("\"{text}\""),
+        Some(text) if !text.chars().any(char::is_control) => {
+            format!("'{}'", text.replace('\'', r"'\''"))
+        }
+        _ => {
+            let mut word = String::from("$'");
+            let escape = |word: &mut String, bytes: &[u8]| {
+                for byte in bytes {
+                    let _ = write!(word, "\\x{byte:02x}");
+                }
+            };
+            for chunk in path.as_os_str().as_encoded_bytes().utf8_chunks() {
+                for c in chunk.valid().chars() {
+                    match c {
+                        '\\' | '\'' => word.extend(['\\', c]),
+                        c if c.is_control() => {
+                            escape(&mut word, c.encode_utf8(&mut [0; 4]).as_bytes())
+                        }
+                        c => word.push(c),
+                    }
+                }
+                escape(&mut word, chunk.invalid());
+            }
+            word.push('\'');
+            word
         }
     }
 }
@@ -164,5 +211,9 @@ impl Source for SignedJmap {
 
     fn read(&mut self) -> Result<Data> {
         self.ask(false, Jmap::read)
+    }
+
+    fn signs_in(&self) -> bool {
+        true
     }
 }

@@ -50,6 +50,11 @@ pub trait Source {
     fn state(&mut self) -> Result<String>;
     /// Everything: all calendars and all stored events.
     fn read(&mut self) -> Result<Data>;
+    /// Whether it answers for a person who signed in. Where one source does, a failure of another
+    /// must not keep it from saying that this person is gone.
+    fn signs_in(&self) -> bool {
+        false
+    }
 }
 
 /// The stand-in.
