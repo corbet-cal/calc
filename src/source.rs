@@ -37,6 +37,8 @@ pub struct Data {
 #[derive(Clone, Debug)]
 pub struct FileFacts {
     pub name: String,
+    /// The configured owner address for this file, if any.
+    pub address: Option<String>,
     /// The zone its floating times are read in.
     pub floating: TimeZone,
     /// What was not carried over: our own words for the kind, and how often. Never content of the file.

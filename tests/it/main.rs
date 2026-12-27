@@ -1,6 +1,7 @@
 mod answers;
 mod damage;
 mod files;
+mod findings;
 mod joins;
 mod query;
 mod secrets;

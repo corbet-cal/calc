@@ -46,7 +46,7 @@ impl Occurrence {
         people(&self.event)
     }
     /// Whether it takes the account's time: not cancelled, not marked free, not declined by the account.
-    pub fn busy(&self, account: &str) -> bool {
+    pub fn busy(&self, account: Option<&str>) -> bool {
         self.status() != "cancelled"
             && self
                 .event
@@ -54,11 +54,13 @@ impl Occurrence {
                 .as_deref()
                 .and_then(Value::as_str)
                 != Some("free")
-            && !self.people().iter().any(|p| {
-                p.status.as_deref() == Some("declined")
-                    && p.address
-                        .as_deref()
-                        .is_some_and(|a| a.eq_ignore_ascii_case(account))
+            && !account.is_some_and(|account| {
+                self.people().iter().any(|p| {
+                    p.status.as_deref() == Some("declined")
+                        && p.address
+                            .as_deref()
+                            .is_some_and(|a| a.eq_ignore_ascii_case(account))
+                })
             })
     }
 }

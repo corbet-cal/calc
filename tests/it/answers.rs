@@ -435,7 +435,8 @@ fn texts_of_others_are_cut_and_set_apart() {
         .unwrap();
     let person = &one["their_text"]["people"][0];
     assert_eq!(person["name"].as_str().unwrap().len(), 200);
-    assert_eq!(person["address"].as_str().unwrap().len(), 200);
+    assert!(person["address"].is_null());
+    assert_eq!(person["address_omitted"], true);
     assert_eq!(person["status"], "unknown");
     let lost = &listed["unplaced"]["events"][0];
     assert_eq!(lost["why"], "the time zone is not in the zone database");
