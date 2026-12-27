@@ -275,6 +275,11 @@ impl Calc {
     fn refresh(&mut self) -> Result<()> {
         let read = match self.read_changed() {
             Ok(read) => read,
+            // signed out, or the sign-in ended: what was read before is not handed on
+            Err(e) if crate::signin::needed(&e) => {
+                self.held.clear();
+                return Err(e);
+            }
             Err(e) if self.held.len() == self.sources.len() && !self.held.is_empty() => {
                 self.stale = Some(e.0);
                 return Ok(());

@@ -34,7 +34,7 @@ impl Default for Work {
     }
 }
 
-/// Either a server (`url`, `user`, `password`, `accounts`) or a file (`file`, `name`, and possibly
+/// Either a server (`url`, `accounts`, and `user` with `password` or `issuer` with `client`) or a file (`file`, `name`, and possibly
 /// `zone` and `address`).
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -43,6 +43,14 @@ pub struct SourceConfig {
     pub user: Option<String>,
     /// `env:NAME` or `file:PATH` (a relative path is beside the configuration).
     pub password: Option<String>,
+    /// The identity provider to sign in at (`calc sign-in`), with `client`.
+    pub issuer: Option<String>,
+    /// The id this program has at the provider.
+    pub client: Option<String>,
+    /// The session file (beside the configuration if relative); else the one the tools share.
+    pub session: Option<PathBuf>,
+    /// The scopes asked for; else [`crate::signin::SCOPES`].
+    pub scopes: Option<Vec<String>>,
     pub accounts: Option<Vec<String>>,
     /// An iCalendar (`.ics`) file; a relative path is beside the configuration.
     pub file: Option<PathBuf>,
@@ -61,6 +69,15 @@ pub enum Kind<'a> {
         password: &'a str,
         accounts: &'a [String],
     },
+    /// A server with a sign-in.
+    Provider {
+        url: &'a str,
+        issuer: &'a str,
+        client: &'a str,
+        session: Option<&'a Path>,
+        scopes: Option<&'a [String]>,
+        accounts: &'a [String],
+    },
     File {
         path: &'a Path,
         name: &'a str,
@@ -71,7 +88,13 @@ pub enum Kind<'a> {
 
 impl SourceConfig {
     pub fn kind(&self) -> Result<Kind<'_>> {
-        let server = self.url.is_some()
+        let by_password = self.user.is_some() || self.password.is_some();
+        let by_provider = self.issuer.is_some()
+            || self.client.is_some()
+            || self.session.is_some()
+            || self.scopes.is_some();
+        let server = by_provider
+            || self.url.is_some()
             || self.user.is_some()
             || self.password.is_some()
             || self.accounts.is_some();
@@ -86,6 +109,22 @@ impl SourceConfig {
                 }),
                 _ => error("a source with `file` needs a `name`"),
             },
+            None if !of_file && by_password && by_provider => {
+                error("a server takes either user and password or issuer and client, not both")
+            }
+            None if !of_file && by_provider => {
+                match (&self.url, &self.issuer, &self.client, &self.accounts) {
+                    (Some(url), Some(issuer), Some(client), Some(accounts)) => Ok(Kind::Provider {
+                        url,
+                        issuer,
+                        client,
+                        session: self.session.as_deref(),
+                        scopes: self.scopes.as_deref(),
+                        accounts,
+                    }),
+                    _ => error("a sign-in needs `url`, `issuer`, `client` and `accounts`"),
+                }
+            }
             None if !of_file => match (&self.url, &self.user, &self.password, &self.accounts) {
                 (Some(url), Some(user), Some(password), Some(accounts)) => Ok(Kind::Server {
                     url,

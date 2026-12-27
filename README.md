@@ -41,6 +41,22 @@ zone = "Europe/London"            # optional: for times that name no zone
 address = "alex@example.org"      # optional: you, to know what you declined
 ```
 
+## Sign in instead of a password
+
+Where a JMAP server takes tokens of an identity provider, give the source these in place of `user` and `password` (both together are refused):
+
+```toml
+url = "https://mail.example.org"
+issuer = "https://id.example.org"
+client = "a-client-id"               # of a public client with the device grant
+# session = "session.json"           # else the one file the tools share
+# scopes = ["openid", "email", "profile", "offline_access"]
+```
+
+`calc sign-in` (`--server URL` for another than the first) shows an address and a code and waits; `calc sign-out` ends it. The other commands and `calc mcp` never start a sign-in: they say which command to run. One sign-in serves `cmlc`, `crmc` and `calc` when they name the same server, issuer and client; with another server give each its own `session`.
+
+The sign-in gives the full rights of the person at that server, to change and send too. Only the program restricts itself to reading. Whoever can read the session file can do all of that until the sign-in is ended at the provider or runs out, so it is worth as much as a password.
+
 ## Ask
 
 ```

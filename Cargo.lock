@@ -38,7 +38,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 [[package]]
 name = "cal"
 version = "0.4.0"
-source = "git+https://git.corbet.ch/corbet-cal/cal.git?rev=d4f184d0223ce34372e82e4928d53f9c91d8157b#d4f184d0223ce34372e82e4928d53f9c91d8157b"
+source = "git+https://git.corbet.ch/corbet-cal/cal.git?rev=4511b65fc93effda2a1bb3210c3edbd361f5afc7#4511b65fc93effda2a1bb3210c3edbd361f5afc7"
 dependencies = [
  "getrandom 0.4.4",
  "serde",
@@ -137,7 +137,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 [[package]]
 name = "cmll"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-mail/cmll.git?rev=b4a68d668624c6b02815e2a6473fde36b23e6f3b#b4a68d668624c6b02815e2a6473fde36b23e6f3b"
+source = "git+https://git.corbet.ch/corbet-mail/cmll.git?rev=ce69c9a3ddb1cf1d1cb3c4f40778ff9f0e16dab1#ce69c9a3ddb1cf1d1cb3c4f40778ff9f0e16dab1"
 dependencies = [
  "base64",
  "httpdate",
@@ -396,9 +396,9 @@ dependencies = [
 
 [[package]]
 name = "proc-macro2"
-version = "1.0.112"
+version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "98498feb02bb59e43915480cf71e8e2f2fa2e787c29705f563aab7b4a7916263"
+checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
 ]

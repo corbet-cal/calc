@@ -11,7 +11,7 @@ publish = false
 cal = { git = "https://git.corbet.ch/corbet-cal/cal.git", rev = "d4f184d0223ce34372e82e4928d53f9c91d8157b" }
 cali = { git = "https://git.corbet.ch/corbet-cal/cali.git", rev = "3d3200498fc1fbd69271ab0362104a52c14d760e" }
 calz = { git = "https://git.corbet.ch/corbet-cal/calz.git", rev = "07ec0c6dfaa159050c7ff8ab1049e9919c93e853" }
-cmll = { git = "https://git.corbet.ch/corbet-mail/cmll.git", rev = "b4a68d668624c6b02815e2a6473fde36b23e6f3b" }
+cmll = { git = "https://git.corbet.ch/corbet-mail/cmll.git", rev = "4c554a55d944c9ae1801dbb67e089aa0adf92f19" }
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 jiff = "1"
 serde = { version = "1", features = ["derive"] }

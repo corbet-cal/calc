@@ -11,6 +11,7 @@ pub mod file;
 pub mod id;
 pub mod jmap;
 pub mod mcp;
+pub mod signin;
 pub mod source;
 
 /// A refusal or failure, as text a person can act on.

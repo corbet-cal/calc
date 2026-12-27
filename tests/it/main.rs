@@ -4,3 +4,4 @@ mod files;
 mod joins;
 mod secrets;
 mod server;
+mod signin;

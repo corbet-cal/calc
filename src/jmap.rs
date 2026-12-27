@@ -40,8 +40,11 @@ fn failed(e: cmll::Error) -> Error {
 
 impl Jmap {
     pub fn connect(url: &str, user: &str, password: String, accounts: &[String]) -> Result<Jmap> {
-        let login = Login::basic(url, user, Secret::new(password));
-        let client = Client::connect(&login).map_err(failed)?.read_only();
+        Jmap::with_login(&Login::basic(url, user, Secret::new(password)), accounts)
+    }
+
+    pub fn with_login(login: &Login, accounts: &[String]) -> Result<Jmap> {
+        let client = Client::connect(login).map_err(failed)?.read_only();
         if !client
             .capabilities()
             .iter()
