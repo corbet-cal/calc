@@ -1,4 +1,4 @@
-use calc::answer::{Calc, Query};
+use calc::answer::{Calc, Query, STATUSES};
 use calc::config::Kind;
 use calc::file::IcsFile;
 use calc::jmap::{Jmap, Later};
@@ -25,43 +25,75 @@ struct Cli {
 }
 
 #[derive(Args)]
-struct Filter {
-    #[arg(long)]
-    from: Option<String>,
-    #[arg(long)]
-    to: Option<String>,
-    #[arg(long)]
-    calendar: Option<String>,
-    #[arg(long)]
-    text: Option<String>,
-    #[arg(long)]
-    person: Option<String>,
+struct Page {
+    /// Entries at most; `next_offset` says where to go on.
     #[arg(long)]
     limit: Option<usize>,
     #[arg(long)]
     offset: Option<usize>,
 }
 
+#[derive(Args)]
+struct Filter {
+    /// A day, an instant, or a span back from now (30d, 8w, 12m, 2y); default today.
+    #[arg(long, alias = "from")]
+    after: Option<String>,
+    /// The same forms; a day includes that day.
+    #[arg(long, alias = "to")]
+    before: Option<String>,
+    #[arg(long)]
+    calendar: Option<String>,
+    #[arg(long)]
+    text: Option<String>,
+    /// An address, a domain or part of a name; give it again for any of several.
+    #[arg(long, alias = "with")]
+    person: Vec<String>,
+    #[command(flatten)]
+    page: Page,
+}
+
 impl From<Filter> for Query {
     fn from(f: Filter) -> Query {
         Query {
-            from: f.from,
-            to: f.to,
+            after: f.after,
+            before: f.before,
             calendar: f.calendar,
             text: f.text,
             person: f.person,
-            limit: f.limit,
-            offset: f.offset,
+            my_status: None,
+            limit: f.page.limit,
+            offset: f.page.offset,
         }
     }
 }
 
 #[derive(Subcommand)]
 enum Command {
-    Calendars,
-    Events(Filter),
+    Calendars(Page),
+    /// Events in time order, with people and your own answer.
+    Events {
+        #[command(flatten)]
+        filter: Filter,
+        /// needs-action, accepted, declined or tentative
+        #[arg(long)]
+        my_status: Option<String>,
+    },
+    /// One event, by its id or by its uid.
     Event {
-        id: String,
+        #[arg(required_unless_present = "uid", conflicts_with_all = ["uid", "recurrence_id"])]
+        id: Option<String>,
+        /// As another tool names the event.
+        #[arg(long)]
+        uid: Option<String>,
+        /// With `uid`: one occurrence of a recurring event.
+        #[arg(long)]
+        recurrence_id: Option<String>,
+        /// Part of another tool's `open`; only `cal`.
+        #[arg(long, value_parser = ["cal"])]
+        family: Option<String>,
+        /// Part of another tool's `open`; only `event`.
+        #[arg(long, value_parser = ["event"])]
+        kind: Option<String>,
         #[arg(long, default_value_t = 0)]
         text_from: usize,
     },
@@ -324,9 +356,34 @@ fn run(cli: Cli) -> Result<()> {
     }
     let mut calc = Calc::new(&settings.zone, settings.work, sources)?;
     let answer = match cli.command {
-        Command::Calendars => calc.calendars()?,
-        Command::Events(f) => calc.events(&f.into())?,
-        Command::Event { id, text_from } => calc.event(&id, text_from)?,
+        Command::Calendars(page) => calc.calendars(&Query {
+            limit: page.limit,
+            offset: page.offset,
+            ..Query::default()
+        })?,
+        Command::Events { filter, my_status } => {
+            if let Some(status) = &my_status
+                && !STATUSES.contains(&status.as_str())
+            {
+                return calc::error(
+                    "`--my-status` is needs-action, accepted, declined or tentative.",
+                );
+            }
+            calc.events(&Query {
+                my_status,
+                ..filter.into()
+            })?
+        }
+        Command::Event {
+            id,
+            uid,
+            recurrence_id,
+            text_from,
+            ..
+        } => match uid {
+            Some(uid) => calc.event_by_uid(&uid, recurrence_id.as_deref(), text_from)?,
+            None => calc.event(id.as_deref().unwrap_or(""), text_from)?,
+        },
         Command::Free { filter, minutes } => calc.free(&filter.into(), minutes)?,
         Command::Count { filter, by } => calc.count(&filter.into(), &by)?,
         Command::SignIn { .. } | Command::SignOut { .. } => unreachable!("handled above"),

@@ -4,7 +4,7 @@
 //! The sign-in in place of a password, against a made-up identity provider and mail server, both
 //! one listener on the loopback address. What `cmll` itself guards is tested there.
 
-use calc::answer::Calc;
+use calc::answer::{Calc, Query};
 use calc::config::Work;
 use calc::source::{Data, Source};
 use serde_json::{Value, json};
@@ -635,7 +635,7 @@ fn only_a_sign_in_has_the_later_sources_asked_after_a_failure() {
         };
         let sources: Vec<Box<dyn Source>> = vec![Box::new(first), Box::new(later)];
         let mut calc = Calc::new("UTC", Work::default(), sources).unwrap();
-        assert!(calc.calendars().is_err());
+        assert!(calc.calendars(&Query::default()).is_err());
         assert_eq!(asked.get(), times, "signs in: {signs_in}");
     }
 }

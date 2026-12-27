@@ -45,8 +45,8 @@ fn calc(series: Vec<Series>) -> Calc {
 
 fn span(from: &str, to: &str) -> Query {
     Query {
-        from: Some(from.into()),
-        to: Some(to.into()),
+        after: Some(from.into()),
+        before: Some(to.into()),
         limit: Some(100),
         ..Query::default()
     }
@@ -281,7 +281,7 @@ fn free_times_and_hours() {
         json!([{"their_text": {"person": "bo@example.net"}, "hours": 1.0, "events": 1, "all_day_events": 0}])
     );
     let query = Query {
-        person: Some("bo".into()),
+        person: vec!["bo".into()],
         ..span("2026-03-01", "2026-04-30")
     };
     assert_eq!(c.events(&query).unwrap()["total"], 1);
@@ -368,7 +368,7 @@ fn free_does_not_take_filters_that_hide_busy_time() {
             ..span("2026-03-02", "2026-03-02")
         },
         Query {
-            person: Some("x".into()),
+            person: vec!["x".into()],
             ..span("2026-03-02", "2026-03-02")
         },
     ] {
@@ -408,7 +408,7 @@ fn an_event_in_two_calendars() {
         .count(&span("2026-03-02", "2026-03-02"), "calendar")
         .unwrap();
     assert_eq!(count["total_hours"], 1.0);
-    assert_eq!(count["groups_total"], 2);
+    assert_eq!(count["total"], 2);
 }
 
 #[test]

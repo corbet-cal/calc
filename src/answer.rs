@@ -1,7 +1,9 @@
 //! The questions: calendars, events, one event, free times, hours.
 
 use crate::config::{DAYS, Work};
-use crate::expand::{self, Occurrence, Unplaced, expand, lone_occurrence, series_ids, status};
+use crate::expand::{
+    self, Occurrence, Person, Unplaced, expand, lone_occurrence, series_ids, status,
+};
 use crate::source::{Calendar, Data, Source};
 use crate::{Cause, Error, Result, error, id};
 use cal::time::{Instant, Span, merge};
@@ -18,8 +20,14 @@ const TEXT: usize = 1000;
 const SHORT: usize = 200;
 /// Longest recurrence rule shown, as written.
 const RULE: usize = 500;
+/// Longest uid given. A uid is what another tool opens an event by, so it is given whole or not at all.
+const UID: usize = 500;
+/// Participants in a list row; `event` gives more.
+const ROW_PEOPLE: usize = 10;
 
-pub const FREE_FILTERS: &str = "free takes no `text` or `person`: with them the other events would count as free time; `calendar` is the only filter";
+pub const STATUSES: [&str; 4] = ["needs-action", "accepted", "declined", "tentative"];
+
+pub const FREE_FILTERS: &str = "free takes no `text`, `person` or `my_status`: with them the other events would count as free time; `calendar` is the only filter. To find the meetings with someone, use `events` with `person`.";
 
 /// Someone's own text, cut.
 fn short(text: &str) -> String {
@@ -28,12 +36,16 @@ fn short(text: &str) -> String {
 
 #[derive(Default, Clone, Debug)]
 pub struct Query {
-    /// `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, in the person's zone; a date as `to` includes that day.
-    pub from: Option<String>,
-    pub to: Option<String>,
+    /// A day, an RFC 3339 or 9557 instant, a time without offset in the person's zone, or a span back
+    /// from now (`30d`, `8w`, `12m`, `2y`); a day as `before` includes that day.
+    pub after: Option<String>,
+    pub before: Option<String>,
     pub calendar: Option<String>,
     pub text: Option<String>,
-    pub person: Option<String>,
+    /// Names, addresses or domains; any of them.
+    pub person: Vec<String>,
+    /// The account's own answer: one of [`STATUSES`]. Only `events` takes it.
+    pub my_status: Option<String>,
     pub limit: Option<usize>,
     pub offset: Option<usize>,
 }
@@ -217,8 +229,90 @@ struct Found {
     unplaced: Vec<(usize, Unplaced)>,
 }
 
-fn invalid<T>(what: &str, text: &str) -> Result<T> {
-    error(format!("{what} {text:?} is not understood"))
+fn invalid_time<T>(text: &str) -> Result<T> {
+    error(format!(
+        "the time {text:?} is not understood. Give a day (2026-03-02), an instant (2026-03-02T09:00+01:00) or a span back from now (30d, 8w, 12m, 2y)."
+    ))
+}
+
+/// The number and unit of a span back from now, like `30d` or `2y`.
+fn back(text: &str) -> Option<(i64, char)> {
+    let unit = text.chars().last().filter(|c| "dwmy".contains(*c))?;
+    let digits = &text[..text.len() - 1];
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((digits.parse().ok()?, unit))
+}
+
+/// A participation status as one of the known words.
+fn known(status: &str) -> &'static str {
+    ["delegated"]
+        .iter()
+        .chain(&STATUSES)
+        .find(|k| **k == status)
+        .copied()
+        .unwrap_or("unknown")
+}
+
+fn is_own(p: &Person, own: &str) -> bool {
+    p.address
+        .as_deref()
+        .is_some_and(|a| a.eq_ignore_ascii_case(own))
+}
+
+/// The account's own answer. None where it takes no part, and for an organizer who states none.
+fn my_status(people: &[Person], own: &str) -> Option<&'static str> {
+    let me = people.iter().find(|p| is_own(p, own))?;
+    match &me.status {
+        Some(status) => Some(known(status)),
+        // the standard's default for a participant
+        None => (!me.organizer).then_some("needs-action"),
+    }
+}
+
+/// Whether `wanted` (lower case) names this participant: a whole address, a domain (with its
+/// subdomains), or part of a name or address.
+fn names(p: &Person, wanted: &str) -> bool {
+    let address = p.address.as_deref().unwrap_or("");
+    let name = p.name.as_deref().unwrap_or("").to_lowercase();
+    let (local, domain) = address.rsplit_once('@').unwrap_or((address, ""));
+    let in_domain = |d: &str| {
+        domain
+            .strip_suffix(d)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+    };
+    if let Some(d) = wanted.strip_prefix('@') {
+        in_domain(d)
+    } else if wanted.contains('@') && !wanted.ends_with('@') {
+        address == wanted
+    } else if wanted.contains('.') && !wanted.contains(' ') {
+        // not any part of the domain: `example.org` is not `myexample.org`
+        in_domain(wanted) || local.contains(wanted) || name.contains(wanted)
+    } else {
+        name.contains(wanted) || address.contains(wanted)
+    }
+}
+
+/// The participants for an answer, the organizer first so that a cut list keeps them.
+fn people_list(mut people: Vec<Person>, limit: usize) -> Value {
+    people.sort_by_key(|p| !p.organizer);
+    people
+        .iter()
+        .take(limit)
+        .map(|p| {
+            json!({"name": p.name.as_deref().map(short),
+                   "address": p.address.as_deref().map(short),
+                   "status": p.status.as_deref().map(known), "organizer": p.organizer})
+        })
+        .collect()
+}
+
+/// Says where the list goes on, if it does.
+fn next_offset(out: &mut Value, offset: usize, shown: usize, total: usize) {
+    if offset.saturating_add(shown) < total {
+        out["next_offset"] = json!(offset + shown);
+    }
 }
 
 impl Calc {
@@ -463,42 +557,90 @@ impl Calc {
             || id::uuid("calendar", &c.account, &[&c.name]) == wanted
     }
 
+    /// Now; with a fixed `today` its midnight.
+    fn now(&self) -> Timestamp {
+        self.today
+            .and_then(|d| {
+                d.to_datetime(Time::midnight())
+                    .to_zoned_datetime(self.zone.clone())
+                    .ok()
+            })
+            .map_or_else(Timestamp::now, |z| z.timestamp())
+    }
+
     fn instant(&self, text: &str, end: bool) -> Result<Timestamp> {
+        if let Some((n, unit)) = back(text) {
+            let span = match unit {
+                'd' => jiff::Span::new().try_days(n),
+                'w' => jiff::Span::new().try_weeks(n),
+                'm' => jiff::Span::new().try_months(n),
+                _ => jiff::Span::new().try_years(n),
+            };
+            let now = self.now().to_zoned_datetime(self.zone.clone());
+            return span
+                .and_then(|span| now.checked_sub(span))
+                .map(|z| z.timestamp())
+                .or_else(|_| invalid_time(text));
+        }
         let at: DateTime = if text.len() == 10 {
-            let date: Date = text.parse().or_else(|_| invalid("the date", text))?;
+            let date: Date = text.parse().or_else(|_| invalid_time(text))?;
             let date = if end {
-                date.tomorrow().or_else(|_| invalid("the date", text))?
+                date.tomorrow().or_else(|_| invalid_time(text))?
             } else {
                 date
             };
             date.to_datetime(Time::midnight())
         } else {
-            text.parse().or_else(|_| invalid("the time", text))?
+            // an offset or zone that is given counts, not the person's zone
+            if let Ok(at) = text.parse::<Timestamp>() {
+                return Ok(at);
+            }
+            if text.contains('[') {
+                return text
+                    .parse::<jiff::ZonedDateTime>()
+                    .map(|z| z.timestamp())
+                    .or_else(|_| invalid_time(text));
+            }
+            text.parse().or_else(|_| invalid_time(text))?
         };
         at.to_zoned_datetime(self.zone.clone())
             .map(|z| z.timestamp())
-            .or_else(|_| invalid("the time", text))
+            .or_else(|_| invalid_time(text))
     }
 
-    /// The span asked for; without one, seven days from today.
+    /// The span asked for. Without `before`: seven days on, or up to now where `after` is a span back.
+    /// Without `after`: from today, or the seven days before a `before` that is already past.
     pub fn span(&self, query: &Query) -> Result<(Timestamp, Timestamp)> {
-        let today = self
-            .today
-            .unwrap_or_else(|| Timestamp::now().to_zoned_datetime(self.zone.clone()).date());
-        let from = self.instant(query.from.as_deref().unwrap_or(&today.to_string()), false)?;
-        let to = match &query.to {
-            Some(t) => self.instant(t, true)?,
-            None => from
-                .to_zoned_datetime(self.zone.clone())
-                .checked_add(7.days())
-                .map_err(|e| Error::new(e.to_string()))?
-                .timestamp(),
+        let today = self.now().to_zoned_datetime(self.zone.clone()).date();
+        let week = |t: Timestamp, days: i64| {
+            t.to_zoned_datetime(self.zone.clone())
+                .checked_add(days.days())
+                .map(|z| z.timestamp())
+                .map_err(|e| Error::new(e.to_string()))
+        };
+        let after = query.after.as_deref();
+        let before = query.before.as_deref();
+        let before = before.map(|t| self.instant(t, true)).transpose()?;
+        let from = match (after, before) {
+            (Some(text), _) => self.instant(text, false)?,
+            (None, before) => {
+                let start = self.instant(&today.to_string(), false)?;
+                match before {
+                    Some(b) if b <= start => week(b, -7)?,
+                    _ => start,
+                }
+            }
+        };
+        let to = match before {
+            Some(to) => to,
+            None if after.and_then(back).is_some() => self.now(),
+            None => week(from, 7)?,
         };
         if to <= from {
-            return error("the span ends before it starts");
+            return error("the span ends before it starts. `after` is the earlier time.");
         }
         if to.as_second() - from.as_second() > 11 * 366 * 86_400 {
-            return error("a span is at most eleven years");
+            return error("a span is at most eleven years. Narrow it with `after` and `before`.");
         }
         Ok((from, to))
     }
@@ -535,7 +677,7 @@ impl Calc {
         if known {
             Ok(())
         } else {
-            error("there is no such calendar; `calendars` lists them")
+            error("there is no such calendar. `calendars` lists their names and ids.")
         }
     }
 
@@ -544,20 +686,16 @@ impl Calc {
     }
 
     /// Whether title, place or description has `text`, and another than the account itself has `person`.
-    fn matches(event: &Members, own: &str, text: Option<&str>, person: Option<&str>) -> bool {
+    fn matches(event: &Members, own: &str, text: Option<&str>, person: &[String]) -> bool {
         let has = |v: Option<&str>, t: &str| v.is_some_and(|v| v.to_lowercase().contains(t));
         text.is_none_or(|t| {
             has(Some(&expand::title(event)), t)
                 || has(expand::location(event).as_deref(), t)
                 || has(Some(&expand::text(event, "description")), t)
-        }) && person.is_none_or(|t| {
-            expand::people(event).iter().any(|p| {
-                !p.address
-                    .as_deref()
-                    .is_some_and(|a| a.eq_ignore_ascii_case(own))
-                    && (has(p.name.as_deref(), t) || has(p.address.as_deref(), t))
-            })
-        })
+        }) && (person.is_empty()
+            || expand::people(event)
+                .iter()
+                .any(|p| !is_own(p, own) && person.iter().any(|w| names(p, w))))
     }
 
     /// Whether the query keeps the occurrence, by its own version or by another source's.
@@ -567,10 +705,16 @@ impl Calc {
             return false;
         }
         let text = query.text.as_ref().map(|t| t.to_lowercase());
-        let person = query.person.as_ref().map(|t| t.to_lowercase());
+        let person: Vec<String> = query.person.iter().map(|t| t.to_lowercase()).collect();
+        if let Some(wanted) = &query.my_status {
+            let own = self.account_of(source, o.index);
+            if my_status(&o.people(), own) != Some(wanted.as_str()) {
+                return false;
+            }
+        }
         let matches = |event: &Members, source, index| {
             let own = self.account_of(source, index);
-            Self::matches(event, own, text.as_deref(), person.as_deref())
+            Self::matches(event, own, text.as_deref(), &person)
         };
         matches(&o.event, source, o.index)
             || self.copies(source, o.index).any(|copy| {
@@ -639,13 +783,15 @@ impl Calc {
         let list: Vec<Value> = all
             .iter()
             .take(20)
-            .map(|(_, u)| {
+            .map(|(s, u)| {
                 let mut theirs =
                     json!({"title": short(&u.title), "local_start": short(&u.local_start)});
                 if let Some(detail) = &u.detail {
                     theirs["detail"] = json!(short(detail));
                 }
-                json!({"id": u.id, "why": u.why, "their_text": theirs})
+                let mut row = json!({"id": u.id, "why": u.why, "their_text": theirs});
+                self.identify(&mut row, *s, u.index, None);
+                row
             })
             .collect();
         json!({"total": all.len(), "events": list})
@@ -715,10 +861,29 @@ impl Calc {
         if let Some(place) = o.location() {
             item["their_text"]["location"] = json!(short(&place));
         }
+        self.identify(&mut item, source, o.index, o.recurrence_id.as_deref());
+        let people = o.people();
+        item["people_total"] = json!(people.len());
+        if let Some(status) = my_status(&people, self.account_of(source, o.index)) {
+            item["my_status"] = json!(status);
+        }
+        item["their_text"]["people"] = people_list(people, ROW_PEOPLE);
         item
     }
 
-    pub fn calendars(&mut self) -> Result<Value> {
+    /// What another tool opens the event by.
+    fn identify(&self, out: &mut Value, source: usize, index: usize, recurrence_id: Option<&str>) {
+        let uid = self.held[source].data.series[index].event["uid"].as_str();
+        if let Some(uid) = uid.filter(|u| u.len() <= UID) {
+            out["uid"] = json!(uid);
+        }
+        if let Some(at) = recurrence_id {
+            out["recurrence_id"] = json!(short(at));
+        }
+    }
+
+    /// Only `limit` and `offset` of the query count.
+    pub fn calendars(&mut self, query: &Query) -> Result<Value> {
         self.refresh()?;
         let mut list = Vec::new();
         for (_, loaded) in self.loaded() {
@@ -740,7 +905,14 @@ impl Calc {
                 list.push(row);
             }
         }
-        let mut out = json!({"total": list.len(), "calendars": list});
+        let total = list.len();
+        let offset = query.offset.unwrap_or(0);
+        let limit = query.limit.unwrap_or(200).clamp(1, 500);
+        let list: Vec<Value> = list.into_iter().skip(offset).take(limit).collect();
+        let shown = list.len();
+        let mut out =
+            json!({"zone": self.zone_name, "total": total, "offset": offset, "calendars": list});
+        next_offset(&mut out, offset, shown, total);
         let (not_carried, _) = self.not_carried(None);
         if !not_carried.is_empty() {
             out["not_carried"] = Value::Array(not_carried);
@@ -761,8 +933,10 @@ impl Calc {
             .take(limit)
             .map(|(s, o)| self.item(*s, o))
             .collect();
+        let (shown, total) = (events.len(), found.occurrences.len());
         let mut out = json!({"zone": self.zone_name, "from": self.local(from), "until": self.local(to),
-                             "total": found.occurrences.len(), "offset": offset, "events": events});
+                             "total": total, "offset": offset, "events": events});
+        next_offset(&mut out, offset, shown, total);
         if !found.unplaced.is_empty() {
             out["unplaced"] = self.unplaced(&found.unplaced);
         }
@@ -771,41 +945,63 @@ impl Calc {
         Ok(out)
     }
 
+    /// The stored events that are looked at and fit.
+    fn stored(&self, fits: impl Fn(&Loaded, usize) -> bool) -> Vec<(usize, usize)> {
+        let mut all = Vec::new();
+        for (source, loaded) in self.loaded() {
+            all.extend(
+                (0..loaded.ids.len())
+                    .filter(|&i| !loaded.left_out[i] && fits(loaded, i))
+                    .map(|i| (source, i)),
+            );
+        }
+        all
+    }
+
+    /// A stored event as it is; a single one with its placed times.
+    fn whole_event(&self, source: usize, index: usize, text_from: usize) -> Value {
+        let loaded = &self.held[source];
+        let series = &loaded.data.series[index];
+        let wanted = &loaded.ids[index];
+        let (mut one, mut none) = (Vec::new(), Vec::new());
+        let now = Timestamp::now();
+        let wide = (
+            Timestamp::UNIX_EPOCH - (60 * 366 * 24).hours(),
+            now + (80 * 366 * 24).hours(),
+        );
+        if ["recurrenceRule", "recurrenceRules", "recurrenceOverrides"]
+            .iter()
+            .all(|k| series.event[*k].is_null())
+        {
+            let zone = self.floating_zone(loaded, index);
+            expand(series, index, wanted, wide, zone, &mut one, &mut none);
+        }
+        self.full(wanted, text_from, source, index, one.pop())
+    }
+
+    /// One event, or the list where several have the same name for it.
+    fn answer_event(&self, mut all: Vec<Value>, none: &str) -> Result<Value> {
+        let mut out = match all.len() {
+            0 => return error(none),
+            1 => all.remove(0),
+            n => json!({"total": n, "events": all}),
+        };
+        out["zone"] = json!(self.zone_name);
+        self.say_stale(&mut out);
+        Ok(out)
+    }
+
     /// One event or occurrence by id; its description from `text_from` on.
     pub fn event(&mut self, wanted: &str, text_from: usize) -> Result<Value> {
         self.refresh()?;
-        let now = Timestamp::now();
-        let stored: Vec<(usize, usize)> = self
-            .loaded()
-            .flat_map(|(s, l)| {
-                (0..l.ids.len())
-                    .filter(move |&i| !l.left_out[i] && l.ids[i] == wanted)
-                    .map(move |i| (s, i))
-            })
-            .collect();
+        let stored = self.stored(|l, i| l.ids[i] == wanted);
         let mut all: Vec<Value> = stored
             .into_iter()
-            .map(|(s, i)| {
-                // a single event is shown with its placed times
-                let loaded = &self.held[s];
-                let series = &loaded.data.series[i];
-                let (mut one, mut none) = (Vec::new(), Vec::new());
-                let wide = (
-                    Timestamp::UNIX_EPOCH - (60 * 366 * 24).hours(),
-                    now + (80 * 366 * 24).hours(),
-                );
-                if ["recurrenceRule", "recurrenceRules", "recurrenceOverrides"]
-                    .iter()
-                    .all(|k| series.event[*k].is_null())
-                {
-                    let zone = self.floating_zone(loaded, i);
-                    expand(series, i, wanted, wide, zone, &mut one, &mut none);
-                }
-                self.full(wanted, text_from, s, i, one.pop())
-            })
+            .map(|(s, i)| self.whole_event(s, i, text_from))
             .collect();
         if all.is_empty() {
             // an occurrence id: looked for in eleven years around today
+            let now = Timestamp::now();
             let (from, to) = (now - (5 * 366 * 24).hours(), now + (6 * 366 * 24).hours());
             let found = self.find(&Query::default(), from, to)?;
             all = found
@@ -815,17 +1011,103 @@ impl Calc {
                 .map(|(s, o)| self.full(wanted, text_from, s, o.index, Some(o)))
                 .collect();
         }
-        let mut out = match all.len() {
-            0 => {
-                return error(
-                    "there is no event with this id (occurrences are found five years back and ahead)",
-                );
-            }
-            1 => all.remove(0),
-            n => json!({"id": wanted, "total": n, "events": all}),
+        self.answer_event(
+            all,
+            "there is no event with this id. An id comes from `events` (occurrences are found five years back and ahead); what another tool named is opened with `uid` and `recurrence_id` instead.",
+        )
+    }
+
+    /// The same by the event's `uid`, as another tool names it; `recurrence_id` picks one occurrence.
+    pub fn event_by_uid(
+        &mut self,
+        uid: &str,
+        recurrence_id: Option<&str>,
+        text_from: usize,
+    ) -> Result<Value> {
+        self.refresh()?;
+        let stored = self.stored(|l, i| l.data.series[i].event["uid"] == uid);
+        if stored.is_empty() {
+            return error(
+                "there is no event with this uid in the configured calendars. `calendars` lists what is read, and `events` with `text` or `person` finds an event by what it says.",
+            );
+        }
+        let Some(wanted) = recurrence_id else {
+            // the series itself; where only single occurrences are stored, those
+            let series: Vec<(usize, usize)> = stored
+                .iter()
+                .copied()
+                .filter(|&(s, i)| lone_occurrence(&self.held[s].data.series[i].event).is_none())
+                .collect();
+            let all = if series.is_empty() { stored } else { series };
+            let all = all
+                .into_iter()
+                .map(|(s, i)| self.whole_event(s, i, text_from))
+                .collect();
+            return self.answer_event(all, "there is no event with this uid.");
         };
-        self.say_stale(&mut out);
-        Ok(out)
+        // as given here, a time in the event's own zone; with an offset, the same instant
+        let instant = wanted.parse::<Timestamp>().ok();
+        let local = wanted.parse::<DateTime>().ok();
+        if instant.is_none() && local.is_none() {
+            return invalid_time(wanted);
+        }
+        let in_zone = |event: &Value, source: usize, index: usize| {
+            let zone = ["recurrenceIdTimeZone", "timeZone"]
+                .iter()
+                .find_map(|k| event[*k].as_str().and_then(calz::zone));
+            let zone =
+                zone.unwrap_or_else(|| self.floating_zone(&self.held[source], index).clone());
+            instant
+                .map(|t| t.to_zoned_datetime(zone).datetime())
+                .or(local)
+        };
+        // the times to look around: the named one, and where it was moved to
+        let mut asked = Vec::new();
+        let mut times = Vec::new();
+        for &(s, i) in &stored {
+            let event = &self.held[s].data.series[i].event;
+            let Some(at) = in_zone(event, s, i) else {
+                continue;
+            };
+            asked.push((s, i, at));
+            times.push(at);
+            let key = at.strftime("%Y-%m-%dT%H:%M:%S").to_string();
+            let moved = match lone_occurrence(event) {
+                Some(_) => &event["start"],
+                None => &event["recurrenceOverrides"][&key]["start"],
+            };
+            times.extend(moved.as_str().and_then(|t| t.parse::<DateTime>().ok()));
+        }
+        let around = |at: Option<&DateTime>, days: i64| {
+            at.and_then(|at| at.to_zoned_datetime(self.zone.clone()).ok())
+                .and_then(|z| z.checked_add(days.days()).ok())
+                .map(|z| z.timestamp())
+        };
+        let (Some(from), Some(to)) = (
+            around(times.iter().min(), -2),
+            around(times.iter().max(), 2),
+        ) else {
+            return invalid_time(wanted);
+        };
+        let found = self.find(&Query::default(), from, to)?;
+        let all = found
+            .occurrences
+            .into_iter()
+            .filter(|(s, o)| {
+                let is = o.recurrence_id.as_deref().and_then(|r| r.parse().ok());
+                asked
+                    .iter()
+                    .any(|&(a, i, at)| a == *s && i == o.index && is == Some(at))
+            })
+            .map(|(s, o)| {
+                let id = o.id.clone();
+                self.full(&id, text_from, s, o.index, Some(o))
+            })
+            .collect();
+        self.answer_event(
+            all,
+            "the event with this uid has no occurrence at this recurrence_id. Leave `recurrence_id` out to see the series and its rule, or list its times with `events`.",
+        )
     }
 
     /// Everything about one stored event, or one occurrence of it.
@@ -879,28 +1161,19 @@ impl Calc {
             event: shown.clone(),
         });
         let people = view.people();
+        if occurrence.is_none() {
+            self.identify(&mut out, source, index, lone_occurrence(&s.event));
+            if let Some(status) = my_status(&people, &s.account) {
+                out["my_status"] = json!(status);
+            }
+        }
         if let Some(rule) = rule {
             out["recurring"] = json!(true);
             out["their_text"]["recurrence_rule"] = json!(cut(&rule.to_string(), 0, RULE).0);
         }
         out["their_text"]["title"] = json!(short(&view.title()));
-        out["their_text"]["people"] = people
-            .iter()
-            .take(50)
-            .map(|p| {
-                let answer = match p.status.as_deref() {
-                    None => None,
-                    Some(
-                        known @ ("accepted" | "declined" | "tentative" | "delegated"
-                        | "needs-action"),
-                    ) => Some(known),
-                    Some(_) => Some("unknown"),
-                };
-                json!({"name": p.name.as_deref().map(short),
-                       "address": p.address.as_deref().map(short), "status": answer})
-            })
-            .collect();
         out["people_total"] = json!(people.len());
+        out["their_text"]["people"] = people_list(people, 50);
         let description = view.event.get("description");
         if let Some(text) = description.as_deref().and_then(Value::as_str) {
             let (part, next) = cut(text, text_from, TEXT);
@@ -914,7 +1187,7 @@ impl Calc {
 
     /// Free times inside working hours.
     pub fn free(&mut self, query: &Query, minutes: u32) -> Result<Value> {
-        if query.text.is_some() || query.person.is_some() {
+        if query.text.is_some() || !query.person.is_empty() || query.my_status.is_some() {
             return error(FREE_FILTERS);
         }
         let (from, to) = self.span(query)?;
@@ -965,9 +1238,11 @@ impl Calc {
                 json!({"start": t(a), "end": t(b), "minutes": (b.unix_ms() - a.unix_ms()) / 60_000})
             })
             .collect();
+        let (count, total) = (shown.len(), free.len());
         let mut out = json!({"zone": self.zone_name, "from": self.local(from), "until": self.local(to),
                              "working_hours": {"days": self.work.days, "from": self.work.from, "to": self.work.to},
-                             "certain": found.unplaced.is_empty(), "total": free.len(), "offset": offset, "free": shown});
+                             "certain": found.unplaced.is_empty(), "total": total, "offset": offset, "free": shown});
+        next_offset(&mut out, offset, count, total);
         if self.say_sources(&mut out, query, &found) {
             out["certain"] = json!(false);
             out["warning"] = json!(
@@ -1017,7 +1292,7 @@ impl Calc {
     /// Hours of timed events that are not cancelled or declined, cut to the span.
     pub fn count(&mut self, query: &Query, by: &str) -> Result<Value> {
         if !["calendar", "person", "month"].contains(&by) {
-            return invalid("the grouping", by);
+            return error("`by` is calendar, person or month.");
         }
         let (from, to) = self.span(query)?;
         let found = self.find(query, from, to)?;
@@ -1127,11 +1402,13 @@ impl Calc {
                 json!({label: key, "hours": hours(v.0), "events": v.1, "all_day_events": v.2})
             })
             .collect();
+        let (count, total_groups) = (shown.len(), rows.len());
         let mut out = json!({"zone": self.zone_name, "from": self.local(from), "until": self.local(to), "by": by,
                              "total_hours": hours(total), "all_day_events": days,
-                             "groups_total": rows.len(), "offset": offset, "groups": shown,
+                             "total": total_groups, "offset": offset, "groups": shown,
                              "rows_exceed_total": exceed,
                              "certain": found.unplaced.is_empty()});
+        next_offset(&mut out, offset, count, total_groups);
         if !found.unplaced.is_empty() {
             out["unplaced"] = self.unplaced(&found.unplaced);
         }

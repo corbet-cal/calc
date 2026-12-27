@@ -13,6 +13,7 @@ pub struct Person {
     pub name: Option<String>,
     pub address: Option<String>,
     pub status: Option<String>,
+    pub organizer: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -89,28 +90,35 @@ pub fn people(event: &Members) -> Vec<Person> {
         Some(v.strip_prefix("mailto:").unwrap_or(v).to_ascii_lowercase())
     };
     let text = |v: &Value| v.as_str().map(str::to_owned);
+    let organizer = event.get("organizerCalendarAddress");
+    let organizer = organizer.as_deref().and_then(mail);
     let mut out: Vec<Person> = event
         .get("participants")
         .as_deref()
         .and_then(Value::as_object)
         .into_iter()
         .flatten()
-        .map(|(_, p)| Person {
-            name: text(&p["name"]),
-            address: mail(&p["calendarAddress"])
+        .map(|(_, p)| {
+            let address = mail(&p["calendarAddress"])
                 .or_else(|| mail(&p["sendTo"]["imip"]))
-                .or_else(|| mail(&p["email"])),
-            status: text(&p["participationStatus"]),
+                .or_else(|| mail(&p["email"]));
+            Person {
+                name: text(&p["name"]),
+                organizer: p["roles"]["owner"] == true
+                    || organizer.is_some() && address == organizer,
+                address,
+                status: text(&p["participationStatus"]),
+            }
         })
         .collect();
-    let organizer = event.get("organizerCalendarAddress");
-    if let Some(organizer) = organizer.as_deref().and_then(mail)
+    if let Some(organizer) = organizer
         && !out.iter().any(|p| p.address.as_deref() == Some(&organizer))
     {
         out.push(Person {
             name: None,
             address: Some(organizer),
             status: None,
+            organizer: true,
         });
     }
     out

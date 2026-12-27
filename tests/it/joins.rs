@@ -66,8 +66,8 @@ fn calc(sources: Vec<Box<dyn Source>>) -> Calc {
 
 fn span(from: &str, to: &str) -> Query {
     Query {
-        from: Some(from.into()),
-        to: Some(to.into()),
+        after: Some(from.into()),
+        before: Some(to.into()),
         ..Query::default()
     }
 }
@@ -187,7 +187,7 @@ fn filters_look_at_every_copy_before_one_is_dropped() {
             ..span("2026-03-02", "2026-03-02")
         },
         Query {
-            person: Some("sam".into()),
+            person: vec!["sam".into()],
             ..span("2026-03-02", "2026-03-02")
         },
     ] {
@@ -293,7 +293,7 @@ fn a_later_source_that_fails_leaves_what_was_read_and_says_so() {
         assert!(got["stale"]["as_of"].is_string(), "{got}");
         assert_eq!(c.free(&day, 30).unwrap()["certain"], false);
         assert_eq!(c.count(&day, "month").unwrap()["certain"], false);
-        assert!(c.calendars().unwrap()["stale"].is_object());
+        assert!(c.calendars(&Query::default()).unwrap()["stale"].is_object());
     }
     fails.set(false);
     assert!(c.events(&day).unwrap().get("stale").is_none());

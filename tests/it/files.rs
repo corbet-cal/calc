@@ -65,8 +65,8 @@ fn calc(sources: Vec<Box<dyn Source>>) -> Calc {
 
 fn day() -> Query {
     Query {
-        from: Some("2026-03-02".into()),
-        to: Some("2026-03-02".into()),
+        after: Some("2026-03-02".into()),
+        before: Some("2026-03-02".into()),
         ..Query::default()
     }
 }
@@ -129,7 +129,7 @@ fn the_same_uid_counts_once_and_the_server_wins() {
         false
     );
 
-    let calendars = c.calendars().unwrap();
+    let calendars = c.calendars(&Query::default()).unwrap();
     let left: Vec<&Value> = calendars["calendars"]
         .as_array()
         .unwrap()
@@ -152,7 +152,7 @@ fn what_was_not_carried_over_is_named_without_content() {
     );
     let mut c = calc(vec![Box::new(file(&one, "Old", "Europe/Zurich"))]);
     for answer in [
-        c.calendars().unwrap(),
+        c.calendars(&Query::default()).unwrap(),
         c.events(&day()).unwrap(),
         c.free(&day(), 30).unwrap(),
         c.count(&day(), "month").unwrap(),

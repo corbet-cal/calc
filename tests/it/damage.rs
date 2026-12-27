@@ -324,8 +324,8 @@ fn free(path: &Path) -> Option<(bool, Vec<(String, String)>)> {
     };
     let mut calc = Calc::new("Europe/Zurich", work, vec![Box::new(source)]).unwrap();
     let query = Query {
-        from: Some("2026-03-01".into()),
-        to: Some("2026-03-28".into()),
+        after: Some("2026-03-01".into()),
+        before: Some("2026-03-28".into()),
         limit: Some(500),
         ..Query::default()
     };

@@ -63,22 +63,54 @@ The sign-in gives the full rights of the person at that server, to change and se
 
 ```
 calc calendars
-calc events --from 2026-03-02 --to 2026-03-08
-calc events --person sam --from 2026-01-01 --to 2026-12-31
+calc events --after 2026-03-02 --before 2026-03-08
+calc events --person sam@example.org --person example.net --after 2y
+calc events --my-status needs-action --before 2026-03-31
 calc event ID
-calc free --from 2026-03-02 --to 2026-03-06 --minutes 60
-calc count --by calendar --from 2026-03-01 --to 2026-03-31
-calc count --by person
-calc count --by month --from 2026-01-01 --to 2026-12-31
+calc event --uid UID --recurrence-id 2026-03-09T09:00:00
+calc free --after 2026-03-02 --before 2026-03-06 --minutes 60
+calc count --by calendar --after 2026-03-01 --before 2026-03-31
+calc count --by person --after 30d
+calc count --by month --after 2026-01-01 --before 2026-12-31
 ```
 
-Without `--from` and `--to` the span is seven days from today. Add `--json` for
-the whole answer. `calc mcp` serves the same as MCP tools on standard input and
-output:
+Add `--json` for the whole answer. `calc mcp` serves the same as MCP tools on
+standard input and output:
 
 ```json
 {"mcpServers": {"calendar": {"command": "calc", "args": ["mcp"]}}}
 ```
+
+### Times
+
+`after` and `before` (old names: `from`, `to`) each take a day (`2026-03-02`),
+an instant (`2026-03-02T09:00+01:00`, with or without seconds or a `[zone]`), a
+time without offset in your zone, or a span back from now (`30d`, `8w`, `12m`,
+`2y`; months and years by the calendar). A day as `before` includes that day.
+Without them the span is seven days from today. With only `after` it is seven
+days on, or up to now where `after` is a span back; with only a `before` that is
+past it is the seven days before it. Times come out with their offset, and the
+answer names the zone.
+
+### People
+
+`person` (or `with`) takes one address, domain or part of a name, or a list of
+them (on the command line: give it several times); any of them counts, in any
+role. An address is matched whole, a domain with its subdomains. You yourself
+never count. A list row has up to 10 people (`people_total` says how many there
+are; `event` gives up to 50), each with `status` and `organizer`, and your own
+answer as `my_status`.
+
+### Lists
+
+`limit` and `offset`; the answer has `total`, and `next_offset` while there is
+more.
+
+### Opening what another tool names
+
+Events carry `uid` and, for an occurrence of a series, `recurrence_id`; `event`
+takes these (also as `{"family":"cal","kind":"event","uid":..,"recurrence_id":..}`)
+in place of `id`. A `uid` longer than 500 bytes is left out.
 
 ## Reading the answers
 
@@ -111,7 +143,7 @@ output:
 |---|---|
 | cancelled | its status is `cancelled` |
 | marked free | it says so (`freeBusyStatus: free`; `TRANSP:TRANSPARENT` in a file) |
-| declined | you declined it: the participant with your address (a server account, or a file's `address`) says `declined`. A file without `address` counts it as busy |
+| declined | you declined it: the participant with your address (a server account, or a file's `address`) says `declined`. A file without `address` counts it as busy, and has no `my_status` |
 | excluded calendar | the server's calendar is set to make nobody busy (`includeInAvailability: none`) |
 
 Tentative is busy, and so is an event you have not answered. `count` leaves out

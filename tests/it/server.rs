@@ -286,8 +286,8 @@ fn a_declined_occurrence_of_another_account_leaves_the_hour_taken() {
     let sources = vec![source(two), source(OWNER)];
     let mut calc = Calc::new("Europe/Zurich", Work::default(), sources).unwrap();
     let query = Query {
-        from: Some("2026-03-09".into()),
-        to: Some("2026-03-09".into()),
+        after: Some("2026-03-09".into()),
+        before: Some("2026-03-09".into()),
         ..Query::default()
     };
     let got = calc.events(&query).unwrap();
