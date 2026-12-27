@@ -16,7 +16,25 @@ pub mod source;
 
 /// A refusal or failure, as text a person can act on.
 #[derive(Debug)]
-pub struct Error(pub String);
+pub struct Error(pub String, pub Cause);
+
+/// What an [`Error`] is about, taken from the type of the error it was made of, never from its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    Other,
+    /// The server refused the login or token itself (401).
+    Refused,
+    /// The server does not let this login at what was asked for.
+    Account,
+    /// The sign-in no longer says who is asking: nothing read before is answered with.
+    Person,
+}
+
+impl Error {
+    pub fn new(text: impl Into<String>) -> Error {
+        Error(text.into(), Cause::Other)
+    }
+}
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -29,5 +47,5 @@ impl std::error::Error for Error {}
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub fn error<T>(text: impl Into<String>) -> Result<T> {
-    Err(Error(text.into()))
+    Err(Error::new(text))
 }

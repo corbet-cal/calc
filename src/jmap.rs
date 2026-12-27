@@ -4,7 +4,7 @@
 //! occurrences from the start of a series and leaves longer ones out without saying so.
 
 use crate::source::{Calendar, Data, Series, Source};
-use crate::{Error, Result, error};
+use crate::{Cause, Error, Result, error};
 use cmll::{AccountId, Client, Login, Secret, Value, capability};
 
 const PROPERTIES: [&str; 19] = [
@@ -35,7 +35,16 @@ pub struct Jmap {
 }
 
 fn failed(e: cmll::Error) -> Error {
-    Error(format!("the calendar server: {e}"))
+    use cmll::Error as E;
+    let cause = match &e {
+        E::Unauthorized { status: 401 } => Cause::Refused,
+        E::Unauthorized { .. } | E::NoSuchAccount { .. } => Cause::Account,
+        E::Method(m) if matches!(m.kind.as_str(), "forbidden" | "accountNotFound") => {
+            Cause::Account
+        }
+        _ => Cause::Other,
+    };
+    Error(format!("the calendar server: {e}"), cause)
 }
 
 impl Jmap {

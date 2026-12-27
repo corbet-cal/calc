@@ -173,7 +173,7 @@ impl Work {
         }
         let clock = |key: &str, text: &str| -> Result<Time> {
             text.parse()
-                .map_err(|_| Error(format!("work.{key}: {text:?} is not a time like 09:00")))
+                .map_err(|_| Error::new(format!("work.{key}: {text:?} is not a time like 09:00")))
         };
         let (from, to) = (clock("from", &self.from)?, clock("to", &self.to)?);
         if from >= to {
@@ -188,9 +188,9 @@ pub const DAYS: [&str; 7] = ["mo", "tu", "we", "th", "fr", "sa", "su"];
 
 pub fn load(path: &Path) -> Result<Config> {
     let text =
-        std::fs::read_to_string(path).map_err(|e| Error(format!("the configuration: {e}")))?;
-    let config: Config =
-        toml::from_str(&text).map_err(|e| Error(format!("the configuration: {}", e.message())))?;
+        std::fs::read_to_string(path).map_err(|e| Error::new(format!("the configuration: {e}")))?;
+    let config: Config = toml::from_str(&text)
+        .map_err(|e| Error::new(format!("the configuration: {}", e.message())))?;
     config.work.hours()?;
     let mut names = Vec::new();
     for source in &config.source {
@@ -206,13 +206,14 @@ pub fn load(path: &Path) -> Result<Config> {
 
 pub fn secret(spec: &str, beside: &Path) -> Result<String> {
     if let Some(name) = spec.strip_prefix("env:") {
-        return std::env::var(name).map_err(|_| Error(format!("the variable {name} is not set")));
+        return std::env::var(name)
+            .map_err(|_| Error::new(format!("the variable {name} is not set")));
     }
     if let Some(path) = spec.strip_prefix("file:") {
         let dir = beside.parent().unwrap_or(Path::new("."));
         return std::fs::read_to_string(dir.join(path))
             .map(|t| t.trim_end_matches(['\r', '\n']).to_owned())
-            .map_err(|e| Error(format!("the password file: {e}")));
+            .map_err(|e| Error::new(format!("the password file: {e}")));
     }
     error("a password is given as env:NAME or file:PATH")
 }

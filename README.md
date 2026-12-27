@@ -53,7 +53,7 @@ client = "a-client-id"               # of a public client with the device grant
 # scopes = ["openid", "email", "profile", "offline_access"]
 ```
 
-`calc sign-in` (`--server URL` for another than the first) shows an address and a code and waits; `calc sign-out` ends it. The other commands and `calc mcp` never start a sign-in: they say which command to run. One sign-in serves `cmlc`, `crmc` and `calc` when they name the same server, issuer and client; with another server give each its own `session`.
+`calc sign-in` (`--server URL` for another than the first; `--source N`, the number of the `[[source]]`, where two share a URL) shows an address and a code, waits, and writes the session file. `calc sign-out` removes it and asks the provider to take the token back; a provider may not offer that or may fail at it, and then the output says so. Both ignore `--json`. The other commands and `calc mcp` never start a sign-in: they say which command to run. One sign-in serves `cmlc`, `crmc` and `calc` when they name the same server, issuer and client; with another server give each its own `session`.
 
 The sign-in gives the full rights of the person at that server, to change and send too. Only the program restricts itself to reading. Whoever can read the session file can do all of that until the sign-in is ended at the provider or runs out, so it is worth as much as a password.
 

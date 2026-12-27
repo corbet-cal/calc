@@ -52,8 +52,9 @@ pub struct IcsFile {
 
 impl IcsFile {
     pub fn new(path: PathBuf, name: &str, zone: &str, address: Option<&str>) -> Result<IcsFile> {
-        let floating = calz::zone(zone)
-            .ok_or_else(|| Error(format!("source {name:?}: time zone {zone:?} is not known")))?;
+        let floating = calz::zone(zone).ok_or_else(|| {
+            Error::new(format!("source {name:?}: time zone {zone:?} is not known"))
+        })?;
         Ok(IcsFile {
             path,
             name: name.to_owned(),
@@ -63,7 +64,7 @@ impl IcsFile {
     }
 
     fn failed(&self, e: std::io::Error) -> Error {
-        Error(format!("the file of source {:?}: {e}", self.name))
+        Error::new(format!("the file of source {:?}: {e}", self.name))
     }
 }
 

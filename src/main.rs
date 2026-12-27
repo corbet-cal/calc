@@ -84,11 +84,16 @@ enum Command {
         /// The `url` of the source; else the first that has a provider.
         #[arg(long)]
         server: Option<String>,
+        /// The number of the `[[source]]`, from 1: where two have the same `url`.
+        #[arg(long)]
+        source: Option<usize>,
     },
     /// End that sign-in, at the provider and on this machine.
     SignOut {
         #[arg(long)]
         server: Option<String>,
+        #[arg(long)]
+        source: Option<usize>,
     },
 }
 
@@ -119,13 +124,41 @@ fn plain(value: &Value) {
     }
 }
 
-/// The first server with a provider, of those with this `url`.
+/// The sign-in settings of one source, its session file beside the configuration.
+fn signed_in(
+    beside: &std::path::Path,
+    issuer: &str,
+    client: &str,
+    session: Option<&std::path::Path>,
+    scopes: Option<&[String]>,
+) -> Provider {
+    Provider {
+        issuer: issuer.to_owned(),
+        client: client.to_owned(),
+        session: session.map(|file| beside.join(file)),
+        scopes: scopes.map(<[String]>::to_vec),
+        number: None,
+    }
+}
+
+/// The number of the source, only where its `url` does not name it alone.
+fn number_of(settings: &config::Config, index: usize) -> Option<usize> {
+    let url = |i: usize| match settings.source[i].kind() {
+        Ok(Kind::Provider { url, .. }) => Some(url),
+        _ => None,
+    };
+    let shared = (0..settings.source.len()).any(|i| i != index && url(i) == url(index));
+    shared.then_some(index + 1)
+}
+
+/// The first server with a provider, of those with this `url` and number.
 fn provider<'a>(
     settings: &'a config::Config,
     beside: &std::path::Path,
     url: Option<&str>,
+    number: Option<usize>,
 ) -> Result<(&'a str, Provider)> {
-    for source in &settings.source {
+    for (i, source) in settings.source.iter().enumerate() {
         if let Kind::Provider {
             url: found,
             issuer,
@@ -135,13 +168,10 @@ fn provider<'a>(
             ..
         } = source.kind()?
             && url.is_none_or(|u| u == found)
+            && number.is_none_or(|n| n == i + 1)
         {
-            let provider = Provider {
-                issuer: issuer.to_owned(),
-                client: client.to_owned(),
-                session: session.map(|file| beside.join(file)),
-                scopes: scopes.map(<[String]>::to_vec),
-            };
+            let mut provider = signed_in(beside, issuer, client, session, scopes);
+            provider.number = number_of(settings, i);
             return Ok((found, provider));
         }
     }
@@ -161,31 +191,42 @@ fn sign_in(url: &str, provider: &Provider) -> Result<()> {
         Some(own) => own.iter().map(String::as_str).collect(),
         None => signin::SCOPES.to_vec(),
     };
-    let path = provider.file().map_err(|e| signin::said(&e))?;
+    let path = provider
+        .file()
+        .map_err(|e| signin::said(&e, "calc sign-in"))?;
     let pending = SignIn::new(&provider.issuer, &provider.client, &scopes, url)
         .start(&path)
-        .map_err(|e| signin::said(&e))?;
+        .map_err(|e| signin::said(&e, "calc sign-in"))?;
     println!(
         "Open {} and enter the code {}",
         printable(pending.address()),
         printable(pending.code())
     );
-    pending.wait().map_err(|e| signin::said(&e))?;
+    pending
+        .wait()
+        .map_err(|e| signin::said(&e, "calc sign-in"))?;
     println!("Signed in.");
     Ok(())
 }
 
 fn sign_out(url: &str, provider: &Provider) -> Result<()> {
     let open = provider.file().and_then(|path| Session::open(&path, url));
-    let outcome = match open {
+    let session = match open {
         Err(cmll::Error::NotSignedIn) => {
             println!("Not signed in.");
             return Ok(());
         }
-        other => other
-            .and_then(Session::sign_out)
-            .map_err(|e| signin::said(&e))?,
+        other => other.map_err(|e| signin::said(&e, "calc sign-in"))?,
     };
+    // The file may be shared: the session of another program is not this one's to end.
+    let Ok(session) = session.only_for(&provider.issuer, &provider.client) else {
+        return calc::error(
+            "that session file is signed in for another issuer or client than this source's, so it is left as it is",
+        );
+    };
+    let outcome = session
+        .sign_out()
+        .map_err(|e| signin::said(&e, "calc sign-in"))?;
     match outcome {
         Revocation::Revoked => println!("Signed out."),
         Revocation::NotOffered => println!(
@@ -204,18 +245,18 @@ fn run(cli: Cli) -> Result<()> {
     let settings = config::load(&path)?;
     let beside = path.parent().unwrap_or(std::path::Path::new("."));
     match &cli.command {
-        Command::SignIn { server } => {
-            let (url, provider) = provider(&settings, beside, server.as_deref())?;
+        Command::SignIn { server, source } => {
+            let (url, provider) = provider(&settings, beside, server.as_deref(), *source)?;
             return sign_in(url, &provider);
         }
-        Command::SignOut { server } => {
-            let (url, provider) = provider(&settings, beside, server.as_deref())?;
+        Command::SignOut { server, source } => {
+            let (url, provider) = provider(&settings, beside, server.as_deref(), *source)?;
             return sign_out(url, &provider);
         }
         _ => {}
     }
     let mut sources: Vec<Box<dyn Source>> = Vec::new();
-    for s in &settings.source {
+    for (i, s) in settings.source.iter().enumerate() {
         sources.push(match s.kind()? {
             Kind::Server {
                 url,
@@ -226,8 +267,17 @@ fn run(cli: Cli) -> Result<()> {
                 let password = config::secret(password, &path)?;
                 Box::new(Jmap::connect(url, user, password, accounts)?)
             }
-            Kind::Provider { url, accounts, .. } => {
-                let (_, provider) = provider(&settings, beside, Some(url))?;
+            Kind::Provider {
+                url,
+                issuer,
+                client,
+                session,
+                scopes,
+                accounts,
+            } => {
+                // of this very source: two on one server may sign in differently
+                let mut provider = signed_in(beside, issuer, client, session, scopes);
+                provider.number = number_of(&settings, i);
                 Box::new(SignedJmap::new(url, &provider, accounts))
             }
             Kind::File {
@@ -251,7 +301,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::SignIn { .. } | Command::SignOut { .. } => unreachable!("handled above"),
         Command::Mcp => {
             return mcp::serve(&mut calc, std::io::stdin().lock(), std::io::stdout().lock())
-                .map_err(|e| calc::Error(e.to_string()));
+                .map_err(|e| calc::Error::new(e.to_string()));
         }
     };
     if cli.json {

@@ -3,7 +3,7 @@
 use crate::config::{DAYS, Work};
 use crate::expand::{self, Occurrence, Unplaced, expand, lone_occurrence, series_ids, status};
 use crate::source::{Calendar, Data, Source};
-use crate::{Error, Result, error, id};
+use crate::{Cause, Error, Result, error, id};
 use cal::time::{Instant, Span, merge};
 use calz::Members;
 use jiff::civil::{Date, DateTime, Time};
@@ -226,7 +226,7 @@ impl Calc {
         work.hours()?;
         Ok(Calc {
             zone: calz::zone(zone)
-                .ok_or_else(|| Error(format!("time zone {zone:?} is not known")))?,
+                .ok_or_else(|| Error::new(format!("time zone {zone:?} is not known")))?,
             zone_name: zone.to_owned(),
             work,
             sources,
@@ -240,13 +240,31 @@ impl Calc {
     /// What each source that changed its state holds now; nothing is taken over here.
     fn read_changed(&mut self) -> Result<Vec<Option<Loaded>>> {
         let mut out = Vec::new();
+        // Every source is asked, also after one has failed: only so does one that was signed out,
+        // or signed in by another person, get to say it.
+        let mut failed: Option<Error> = None;
         for (i, source) in self.sources.iter_mut().enumerate() {
-            let state = source.state()?;
-            if self.held.get(i).is_some_and(|l| l.state == state) {
-                out.push(None);
-                continue;
-            }
-            let data = source.read()?;
+            let held = self.held.get(i).map(|l| l.state.as_str());
+            let read = source.state().and_then(|state| {
+                if held == Some(state.as_str()) {
+                    return Ok(None);
+                }
+                source.read().map(|data| Some((state, data)))
+            });
+            let (state, data) = match read {
+                Ok(Some(read)) => read,
+                Ok(None) => {
+                    out.push(None);
+                    continue;
+                }
+                Err(e) => {
+                    // the first failure is told, unless a later one is about who is asking
+                    if failed.is_none() || e.1 == Cause::Person {
+                        failed = Some(e);
+                    }
+                    continue;
+                }
+            };
             let calendars = &data.calendars;
             // of several calendars the first by name, whatever order they came in
             let ids = series_ids(&data.series, |s| {
@@ -267,7 +285,10 @@ impl Calc {
                 replaces: Vec::new(),
             }));
         }
-        Ok(out)
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(out),
+        }
     }
 
     /// Reads again only what changed its state, all of it before any is taken over. When a source fails,
@@ -275,8 +296,8 @@ impl Calc {
     fn refresh(&mut self) -> Result<()> {
         let read = match self.read_changed() {
             Ok(read) => read,
-            // signed out, or the sign-in ended: what was read before is not handed on
-            Err(e) if crate::signin::needed(&e) => {
+            // signed out, or another person or none: what was read before is not handed on
+            Err(e) if e.1 == Cause::Person => {
                 self.held.clear();
                 return Err(e);
             }
@@ -456,7 +477,7 @@ impl Calc {
             None => from
                 .to_zoned_datetime(self.zone.clone())
                 .checked_add(7.days())
-                .map_err(|e| Error(e.to_string()))?
+                .map_err(|e| Error::new(e.to_string()))?
                 .timestamp(),
         };
         if to <= from {
@@ -904,7 +925,7 @@ impl Calc {
                     date.to_datetime(t)
                         .to_zoned_datetime(self.zone.clone())
                         .map(|z| z.timestamp())
-                        .map_err(|e| Error(e.to_string()))
+                        .map_err(|e| Error::new(e.to_string()))
                 };
                 let mut begin = ms(at(open)?.max(from));
                 let end = ms(at(close)?.min(to));
@@ -915,7 +936,7 @@ impl Calc {
                 }
                 push(&mut free, begin, end, minutes);
             }
-            date = date.tomorrow().map_err(|e| Error(e.to_string()))?;
+            date = date.tomorrow().map_err(|e| Error::new(e.to_string()))?;
         }
         let offset = query.offset.unwrap_or(0);
         let limit = query.limit.unwrap_or(50).clamp(1, 500);
@@ -1048,7 +1069,7 @@ impl Calc {
                                 d.to_datetime(Time::midnight())
                                     .to_zoned_datetime(self.zone.clone())
                             })
-                            .map_err(|e| Error(e.to_string()))?
+                            .map_err(|e| Error::new(e.to_string()))?
                             .timestamp();
                         let part = if o.all_day {
                             0
