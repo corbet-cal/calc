@@ -9,8 +9,10 @@ use crate::source::{Data, Source};
 use crate::{Cause, Error, Result};
 use cmll::Login;
 use cmll::signin::{Session, default_path};
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// `offline_access` is what providers give a refresh token for; `email` and `profile` are what a
 /// server commonly finds the person's account by.
@@ -34,10 +36,11 @@ pub struct Provider {
 impl Provider {
     /// The command that signs in for this very source.
     pub fn command(&self, url: &str) -> String {
+        let server = shell_word(Path::new(url));
         let config = shell_word(&self.config);
         let number = self.number.map(|n| format!(" --source {n}"));
         format!(
-            "calc sign-in --server {url} --config {config}{}",
+            "calc sign-in --server {server} --config {config}{}",
             number.unwrap_or_default()
         )
     }
@@ -50,7 +53,7 @@ impl Provider {
     }
 }
 
-/// A path as one word of a command to copy into a shell: bare where that is safe, else quoted.
+/// A path or address as one word of a command to copy into a shell: bare where that is safe, else quoted.
 /// Control characters are written as escapes (`$'...'`), so that none reaches a terminal.
 fn shell_word(path: &Path) -> String {
     // a backslash separates folders on Windows and escapes elsewhere
@@ -100,10 +103,9 @@ pub fn said(e: &cmll::Error, command: &str) -> Error {
         _ => e.to_string(),
     };
     let cause = match e {
-        E::NotSignedIn
-        | E::SignInAgain
-        | E::SessionFile(_)
-        | E::SignIn(_)
+        // those whose text names the command
+        E::NotSignedIn | E::SignInAgain | E::SessionFile(_) => Cause::SignIn,
+        E::SignIn(_)
         | E::Unauthorized { .. }
         | E::Status {
             status: 401 | 403, ..
@@ -112,6 +114,11 @@ pub fn said(e: &cmll::Error, command: &str) -> Error {
     };
     Error(text, cause)
 }
+
+/// Whether the question at hand has had its one renewal. The sources of one session file hold the
+/// same one (a clone): the token one of them renewed is the others' too.
+#[derive(Debug, Default, Clone)]
+pub struct Renewal(Rc<Cell<bool>>);
 
 /// The JMAP server behind a sign-in. It connects when first asked, so that an MCP server starts
 /// without a session, and anew with every question, so that it takes the token of the day.
@@ -123,20 +130,25 @@ pub struct SignedJmap {
     session: Option<Session>,
     /// The login the connection was made with.
     used: Option<Login>,
-    /// Whether the question at hand has had its one renewal; `state` begins a question.
-    renewed: bool,
+    /// `begin` starts it anew for each question.
+    renewal: Renewal,
     server: Option<Jmap>,
 }
 
 impl SignedJmap {
-    pub fn new(url: &str, provider: &Provider, accounts: &[String]) -> SignedJmap {
+    pub fn new(
+        url: &str,
+        provider: &Provider,
+        accounts: &[String],
+        renewal: Renewal,
+    ) -> SignedJmap {
         SignedJmap {
             url: url.to_owned(),
             provider: provider.clone(),
             accounts: accounts.to_vec(),
             session: None,
             used: None,
-            renewed: false,
+            renewal,
             server: None,
         }
     }
@@ -186,8 +198,7 @@ impl SignedJmap {
     /// more, with the token the renewal gave.
     fn ask<T>(&mut self, anew: bool, question: impl Fn(&mut Jmap) -> Result<T>) -> Result<T> {
         let mut answer = self.once(anew, &question);
-        if matches!(&answer, Err(e) if e.1 == Cause::Refused) && !self.renewed {
-            self.renewed = true;
+        if matches!(&answer, Err(e) if e.1 == Cause::Refused) && !self.renewal.0.replace(true) {
             answer = self.login(true).and_then(|login| {
                 self.connect(login)?;
                 question(self.server.as_mut().expect("just connected"))
@@ -204,8 +215,11 @@ impl SignedJmap {
 }
 
 impl Source for SignedJmap {
+    fn begin(&mut self) {
+        self.renewal.0.set(false);
+    }
+
     fn state(&mut self) -> Result<String> {
-        self.renewed = false;
         self.ask(true, Jmap::state)
     }
 

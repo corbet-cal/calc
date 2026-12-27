@@ -245,6 +245,11 @@ impl Calc {
         // the first failure ends the question, so that the others are not asked in vain.
         let ask_all = self.sources.iter().any(|s| s.signs_in());
         let mut failed: Option<Error> = None;
+        // the advice of every source that needs a sign-in
+        let mut sign_in: Vec<String> = Vec::new();
+        for source in &mut self.sources {
+            source.begin();
+        }
         for (i, source) in self.sources.iter_mut().enumerate() {
             let held = self.held.get(i).map(|l| l.state.as_str());
             let read = source.state().and_then(|state| {
@@ -261,8 +266,11 @@ impl Calc {
                 }
                 Err(e) if !ask_all => return Err(e),
                 Err(e) => {
-                    // the first failure is told, unless a later one is about who is asking
-                    if failed.is_none() || e.1 == Cause::Person {
+                    // Told is the advice to sign in, of all that need it; without one the first
+                    // failure, unless a later one is about who is asking.
+                    if e.1 == Cause::SignIn {
+                        sign_in.push(e.0);
+                    } else if failed.is_none() || e.1 == Cause::Person {
                         failed = Some(e);
                     }
                     continue;
@@ -288,6 +296,9 @@ impl Calc {
                 replaces: Vec::new(),
             }));
         }
+        if !sign_in.is_empty() {
+            return Err(Error(sign_in.join("; "), Cause::SignIn));
+        }
         match failed {
             Some(e) => Err(e),
             None => Ok(out),
@@ -300,7 +311,7 @@ impl Calc {
         let read = match self.read_changed() {
             Ok(read) => read,
             // signed out, or another person or none: what was read before is not handed on
-            Err(e) if e.1 == Cause::Person => {
+            Err(e) if matches!(e.1, Cause::Person | Cause::SignIn) => {
                 self.held.clear();
                 return Err(e);
             }

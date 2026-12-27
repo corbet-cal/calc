@@ -2,12 +2,13 @@ use calc::answer::{Calc, Query};
 use calc::config::Kind;
 use calc::file::IcsFile;
 use calc::jmap::{Jmap, Later};
-use calc::signin::{self, Provider, SignedJmap};
+use calc::signin::{self, Provider, Renewal, SignedJmap};
 use calc::source::Source;
 use calc::{Result, config, mcp};
 use clap::{Args, Parser, Subcommand};
 use cmll::signin::{Revocation, Session, SignIn};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 /// Calendars, events, free times and hours. Reads only.
@@ -266,6 +267,8 @@ fn run(cli: Cli) -> Result<()> {
         .iter()
         .any(|s| matches!(s.kind(), Ok(Kind::Provider { .. })));
     let mut sources: Vec<Box<dyn Source>> = Vec::new();
+    // one for each session file
+    let mut renewals = HashMap::<PathBuf, Renewal>::new();
     for (i, s) in settings.source.iter().enumerate() {
         sources.push(match s.kind()? {
             Kind::Server {
@@ -298,7 +301,15 @@ fn run(cli: Cli) -> Result<()> {
                 // of this very source: two on one server may sign in differently
                 let mut provider = signed_in(&full, issuer, client, session, scopes);
                 provider.number = number_of(&settings, i);
-                Box::new(SignedJmap::new(url, &provider, accounts))
+                let renewal = match provider.file() {
+                    Ok(file) => {
+                        let file = std::path::absolute(&file).unwrap_or(file);
+                        renewals.entry(file).or_default().clone()
+                    }
+                    // the source says so when it is asked
+                    Err(_) => Renewal::default(),
+                };
+                Box::new(SignedJmap::new(url, &provider, accounts, renewal))
             }
             Kind::File {
                 path: file,

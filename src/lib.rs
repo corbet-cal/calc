@@ -28,6 +28,8 @@ pub enum Cause {
     Account,
     /// The sign-in no longer says who is asking: nothing read before is answered with.
     Person,
+    /// As `Person`, and the person has to sign in: the text names the command.
+    SignIn,
 }
 
 impl Error {

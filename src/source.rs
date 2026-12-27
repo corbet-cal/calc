@@ -46,6 +46,8 @@ pub struct FileFacts {
 }
 
 pub trait Source {
+    /// A new question begins; all sources are told before the first of them is asked.
+    fn begin(&mut self) {}
     /// A text that differs whenever anything [`Source::read`] returns may differ.
     fn state(&mut self) -> Result<String>;
     /// Everything: all calendars and all stored events.

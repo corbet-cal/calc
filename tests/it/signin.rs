@@ -447,8 +447,7 @@ fn a_refused_token_is_renewed_once_and_an_ended_sign_in_forgotten() {
     fake.state().ended = false;
     fake.state().person = OTHER;
     assert!(run(&dir.0, "sign-in").0);
-    let (failed, said) = server.ask("events");
-    assert!(!failed, "{said}");
+    shows(&mut server, "b", "a");
 }
 
 /// Each tool answers with this person's calendar and no other.
@@ -683,6 +682,90 @@ fn a_second_source_on_one_server_uses_its_own_sign_in() {
     assert!(dir.0.join("second/session.json").exists());
     let (ok, said) = run(&dir.0, "calendars");
     assert!(ok, "{said}");
+}
+
+#[test]
+fn two_sources_of_one_session_renew_once_in_a_question() {
+    let fake = Fake::start();
+    let dir = Dir::new("one-session");
+    let second = format!(
+        "[[source]]\nurl = \"{}\"\naccounts = [\"someone@example.org\"]\n{}",
+        fake.url,
+        provider(&fake.url)
+    );
+    configure(
+        &dir.0,
+        &fake.url,
+        &format!("{}\n{second}", provider(&fake.url)),
+    );
+    assert!(run(&dir.0, "sign-in").0);
+    let mut server = Mcp::start(&dir.0);
+    assert!(!server.ask("events").0);
+
+    // once ended, the token is renewed by the first source and taken over by the second
+    for refuses in [false, true, true] {
+        fake.state().refuses = refuses;
+        fake.state().accepted.clear();
+        let before = fake.state().asked;
+        let (failed, said) = server.ask("events");
+        assert_eq!(failed, refuses, "{said}");
+        assert_eq!(fake.state().asked, before + 1);
+    }
+}
+
+#[test]
+fn the_advice_to_sign_in_wins_and_names_every_source() {
+    let fake = Fake::start();
+    let dir = Dir::new("advice-wins");
+    let source = |account: &str, session: &str| {
+        format!(
+            "[[source]]\nurl = \"{}\"\naccounts = [\"{account}\"]\nissuer = \"{}\"\nclient = \"a-client\"\nsession = \"{session}\"\n",
+            fake.url, fake.url
+        )
+    };
+    let write = |sources: [String; 3]| {
+        let config = format!("zone = \"UTC\"\n{}", sources.concat());
+        std::fs::write(dir.0.join("calc.toml"), config).unwrap();
+    };
+    let someone = "someone@example.org";
+    write([
+        source(someone, "state/one.json"),
+        source(someone, "state/two.json"),
+        source("nobody@example.org", "state/three.json"),
+    ]);
+    let out = calc(&dir.0)
+        .args(["sign-in", "--server", &fake.url, "--source", "3"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let (ok, said) = run(&dir.0, "calendars");
+    assert!(
+        !ok && said.contains("--source 1`") && said.contains("--source 2`"),
+        "{said}"
+    );
+    assert!(!said.contains("--source 3"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shell_takes_the_advice_apart_into_the_words_meant() {
+    let dir = Dir::new("advice words");
+    let url = "http://[::1]:1/it's [a] server; $HOME";
+    configure(&dir.0, url, &provider("http://127.0.0.1:1"));
+    let (ok, said) = run(&dir.0, "calendars");
+    assert!(!ok, "{said}");
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(format!("printf '%s\\n' {}", advised(&said)))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{said}: {out:?}");
+    let config = dir.0.join("calc.toml");
+    let words = ["calc", "sign-in", "--server", url, "--config"];
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("{}\n{}\n", words.join("\n"), config.display())
+    );
 }
 
 #[test]
