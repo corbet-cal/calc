@@ -137,7 +137,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 [[package]]
 name = "cmll"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-mail/cmll.git?rev=4c554a55d944c9ae1801dbb67e089aa0adf92f19#4c554a55d944c9ae1801dbb67e089aa0adf92f19"
+source = "git+https://git.corbet.ch/corbet-mail/cmll.git?rev=1d15f4c5be0a9cefa9f33abff8407e359aa207a2#1d15f4c5be0a9cefa9f33abff8407e359aa207a2"
 dependencies = [
  "base64",
  "httpdate",
