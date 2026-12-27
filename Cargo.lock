@@ -38,7 +38,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 [[package]]
 name = "cal"
 version = "0.4.0"
-source = "git+https://git.corbet.ch/corbet-cal/cal.git?rev=4511b65fc93effda2a1bb3210c3edbd361f5afc7#4511b65fc93effda2a1bb3210c3edbd361f5afc7"
+source = "git+https://git.corbet.ch/corbet-cal/cal.git?rev=d4f184d0223ce34372e82e4928d53f9c91d8157b#d4f184d0223ce34372e82e4928d53f9c91d8157b"
 dependencies = [
  "getrandom 0.4.4",
  "serde",
@@ -137,7 +137,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 [[package]]
 name = "cmll"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-mail/cmll.git?rev=ce69c9a3ddb1cf1d1cb3c4f40778ff9f0e16dab1#ce69c9a3ddb1cf1d1cb3c4f40778ff9f0e16dab1"
+source = "git+https://git.corbet.ch/corbet-mail/cmll.git?rev=4c554a55d944c9ae1801dbb67e089aa0adf92f19#4c554a55d944c9ae1801dbb67e089aa0adf92f19"
 dependencies = [
  "base64",
  "httpdate",
@@ -396,9 +396,9 @@ dependencies = [
 
 [[package]]
 name = "proc-macro2"
-version = "1.0.107"
+version = "1.0.112"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
+checksum = "98498feb02bb59e43915480cf71e8e2f2fa2e787c29705f563aab7b4a7916263"
 dependencies = [
  "unicode-ident",
 ]
@@ -653,9 +653,9 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "ureq"
-version = "3.6.0"
+version = "3.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4"
+checksum = "b019e091c7f0b7d69ff216293c10bfaffc2073516b55ee4bb38e897fbed17559"
 dependencies = [
  "base64",
  "log",
@@ -669,9 +669,9 @@ dependencies = [
 
 [[package]]
 name = "ureq-proto"
-version = "0.7.2"
+version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cab9375d563e483ef4fa1268fbd7c0fefc0e39598920872e1e7eff4f05210b57"
+checksum = "c52bf72dd94070b2931265ffa590a5a6db92a6878e1795ce0c5591196edb0704"
 dependencies = [
  "base64",
  "http",
