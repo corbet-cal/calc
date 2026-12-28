@@ -11,7 +11,7 @@ publish = false
 cal = { git = "https://git.corbet.ch/corbet-cal/cal.git", rev = "d4f184d0223ce34372e82e4928d53f9c91d8157b" }
 cali = { git = "https://git.corbet.ch/corbet-cal/cali.git", rev = "3d3200498fc1fbd69271ab0362104a52c14d760e" }
 calz = { git = "https://git.corbet.ch/corbet-cal/calz.git", rev = "07ec0c6dfaa159050c7ff8ab1049e9919c93e853" }
-cmll = { git = "https://git.corbet.ch/corbet-mail/cmll.git", rev = "1d15f4c5be0a9cefa9f33abff8407e359aa207a2" }
+cmll = { git = "https://git.corbet.ch/corbet-mail/cmll.git", rev = "a885a7ea2a5fa09f3d07453324e2ac589e79e89a" }
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 # With the zones built in, for systems that have none installed; theirs come first.
 jiff = { version = "1", features = ["tzdb-bundle-always"] }
