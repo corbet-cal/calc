@@ -1105,7 +1105,7 @@ impl Calc {
     pub fn calendars(&mut self, query: &Query) -> Result<Value> {
         self.refresh()?;
         let mut list = Vec::new();
-        for (_, loaded) in self.loaded() {
+        for (source, loaded) in self.loaded() {
             for c in &loaded.data.calendars {
                 let events = loaded
                     .data
@@ -1121,13 +1121,27 @@ impl Calc {
                     row["left_out_as_in_another_source"] =
                         json!(loaded.left_out.iter().filter(|o| **o).count());
                 }
-                list.push(row);
+                let sort_key = (
+                    source,
+                    c.account.to_lowercase(),
+                    c.account.as_str(),
+                    c.name.to_lowercase(),
+                    c.name.as_str(),
+                    c.key.as_str(),
+                );
+                list.push((sort_key, row));
             }
         }
+        list.sort_by(|a, b| a.0.cmp(&b.0));
         let total = list.len();
         let offset = query.offset.unwrap_or(0);
         let limit = query.limit.unwrap_or(200).clamp(1, 500);
-        let list: Vec<Value> = list.into_iter().skip(offset).take(limit).collect();
+        let list: Vec<Value> = list
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(|(_, row)| row)
+            .collect();
         let shown = list.len();
         let mut out =
             json!({"zone": self.zone_name, "total": total, "offset": offset, "calendars": list});

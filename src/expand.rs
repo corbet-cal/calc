@@ -88,8 +88,8 @@ pub fn location(event: &Members) -> Option<String> {
 /// The participants and the organizer.
 pub fn people(event: &Members) -> Vec<Person> {
     let mail = |v: &Value| {
-        let v = v.as_str()?;
-        Some(v.strip_prefix("mailto:").unwrap_or(v).to_ascii_lowercase())
+        let v = v.as_str()?.to_ascii_lowercase();
+        Some(v.strip_prefix("mailto:").unwrap_or(&v).to_owned())
     };
     let text = |v: &Value| v.as_str().map(str::to_owned);
     let organizer = event.get("organizerCalendarAddress");

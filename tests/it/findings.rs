@@ -985,3 +985,108 @@ fn plain_events_quotes_spoofed_uid_field() {
     let one: Value = serde_json::from_slice(&json_out.stdout).unwrap();
     assert_eq!(one["uid"], "abc  my_status=accepted", "{one}");
 }
+
+struct ReorderingCalendarsSource {
+    reads: u64,
+    states: u64,
+}
+
+impl Source for ReorderingCalendarsSource {
+    fn state(&mut self) -> calc::Result<String> {
+        self.states += 1;
+        Ok(self.states.to_string())
+    }
+
+    fn read(&mut self) -> calc::Result<Data> {
+        self.reads += 1;
+        let alpha = Calendar {
+            account: ME.into(),
+            key: "a".into(),
+            name: "Alpha".into(),
+            counts_for_busy: true,
+        };
+        let beta = Calendar {
+            account: ME.into(),
+            key: "b".into(),
+            name: "Beta".into(),
+            counts_for_busy: true,
+        };
+        let calendars = if self.reads.is_multiple_of(2) {
+            vec![beta, alpha]
+        } else {
+            vec![alpha, beta]
+        };
+        Ok(Data {
+            calendars,
+            series: vec![],
+            file: None,
+        })
+    }
+}
+
+#[test]
+fn calendars_paging_is_stable_when_source_reorders() {
+    let mut c = Calc::new(
+        "Europe/Zurich",
+        Work::default(),
+        vec![Box::new(ReorderingCalendarsSource {
+            reads: 0,
+            states: 0,
+        })],
+    )
+    .unwrap();
+    let p1 = c
+        .calendars(&Query {
+            limit: Some(1),
+            offset: Some(0),
+            ..Query::default()
+        })
+        .unwrap();
+    let p2 = c
+        .calendars(&Query {
+            limit: Some(1),
+            offset: Some(1),
+            ..Query::default()
+        })
+        .unwrap();
+    let names = |v: &Value| -> Vec<String> {
+        v["calendars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(names(&p1), vec!["Alpha"], "{p1}");
+    assert_eq!(p1["next_offset"], 1, "{p1}");
+    assert_eq!(names(&p2), vec!["Beta"], "{p2}");
+    assert!(p2.get("next_offset").is_none(), "{p2}");
+}
+
+#[test]
+fn events_person_matches_uppercase_mailto_calendar_address() {
+    let mut c = calc(vec![event(
+        "m1",
+        "2026-03-02T10:00:00",
+        json!({
+            "participants": {
+                "p1": {
+                    "calendarAddress": "MAILTO:ada@example.org",
+                    "name": "Ada"
+                }
+            }
+        }),
+    )]);
+    let got = c
+        .events(&Query {
+            after: Some("2026-03-02".into()),
+            person: vec!["ada@example.org".into()],
+            ..Query::default()
+        })
+        .unwrap();
+    assert_eq!(got["total"], 1, "{got}");
+    assert_eq!(
+        got["events"][0]["their_text"]["people"][0]["address"], "ada@example.org",
+        "{got}"
+    );
+}
