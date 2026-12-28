@@ -132,17 +132,58 @@ enum Command {
 
 /// One line for each entry of a list, `name: value` for the rest.
 fn plain(value: &Value) {
-    let word = |v: &Value| match v {
-        Value::String(s) => s.replace(|c: char| c.is_control(), " "),
-        other => other.to_string(),
+    let quote = |s: &str| {
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        for c in s.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    };
+    let safe_json = |v: &Value| {
+        let mut out = String::new();
+        for c in v.to_string().chars() {
+            if c.is_control() {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    };
+    let top_word = |v: &Value| match v {
+        Value::String(s) if s.chars().any(char::is_control) => quote(s),
+        Value::String(s) => s.to_owned(),
+        other => safe_json(other),
+    };
+    let row_word = |v: &Value| match v {
+        Value::String(s)
+            if s.is_empty()
+                || s.chars().any(|c| {
+                    c.is_whitespace() || c.is_control() || matches!(c, '=' | '"' | '\\')
+                }) =>
+        {
+            quote(s)
+        }
+        Value::String(s) => s.to_owned(),
+        other => safe_json(other),
     };
     let row = |v: &Value| match v.as_object() {
         Some(map) => map
             .iter()
-            .map(|(k, v)| format!("{k}={}", word(v)))
+            .map(|(k, v)| format!("{k}={}", row_word(v)))
             .collect::<Vec<_>>()
             .join("  "),
-        None => word(v),
+        None => row_word(v),
     };
     for (key, v) in value.as_object().into_iter().flatten() {
         match v.as_array() {
@@ -152,7 +193,7 @@ fn plain(value: &Value) {
                     println!("  {}", row(entry));
                 }
             }
-            None => println!("{key}: {}", word(v)),
+            None => println!("{key}: {}", top_word(v)),
         }
     }
 }

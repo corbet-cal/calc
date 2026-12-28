@@ -692,3 +692,296 @@ fn merged_source_paging_stays_consistent() {
     assert_eq!(cal_p2["total"], 2, "{cal_p2}");
     assert!(cal_p2.get("next_offset").is_none(), "{cal_p2}");
 }
+
+#[test]
+fn havana_before_day_excludes_next_day_repeated_midnight_hour() {
+    let mut c = Calc::new(
+        "America/Havana",
+        Work::default(),
+        vec![Box::new(memory(
+            "Work",
+            vec![
+                event(
+                    "nov2",
+                    "2024-11-02T23:30:00",
+                    json!({"timeZone": "America/Havana", "duration": "PT30M"}),
+                ),
+                event(
+                    "nov3_early",
+                    "2024-11-03T04:30:00",
+                    json!({"timeZone": "Etc/UTC", "duration": "PT30M"}),
+                ),
+            ],
+        ))],
+    )
+    .unwrap();
+    let nov2 = c.events(&span("2024-11-02", "2024-11-02")).unwrap();
+    assert_eq!(nov2["total"], 1, "{nov2}");
+    assert_eq!(nov2["events"][0]["uid"], "nov2", "{nov2}");
+    assert_eq!(nov2["until"], "2024-11-03T00:00-04:00", "{nov2}");
+
+    let nov3 = c.events(&span("2024-11-03", "2024-11-03")).unwrap();
+    assert_eq!(nov3["total"], 1, "{nov3}");
+    assert_eq!(nov3["events"][0]["uid"], "nov3_early", "{nov3}");
+    assert_eq!(nov3["from"], "2024-11-03T00:00-04:00", "{nov3}");
+}
+
+#[test]
+fn floating_weekly_dst_master_keeps_override_explicit_duration() {
+    let dir = Folder::new("floating-weekly-override");
+    let path = dir.ics(
+        "weekly",
+        &[
+            "UID:w\nSUMMARY:Weekly\nDTSTART:20260329T013000\nDTEND:20260329T033000\nRRULE:FREQ=WEEKLY;COUNT=3",
+            "UID:w\nRECURRENCE-ID:20260405T013000\nSUMMARY:Weekly\nDTSTART:20260405T013000\nDURATION:PT2H",
+            "UID:w\nRECURRENCE-ID:20260412T013000\nSUMMARY:Weekly long\nDTSTART:20260412T013000\nDURATION:PT2H",
+        ],
+    );
+    let source = IcsFile::new(path, "Work", "Europe/Zurich", None).unwrap();
+    let mut c = Calc::new("Europe/Zurich", Work::default(), vec![Box::new(source)]).unwrap();
+
+    let mar29 = c.events(&span("2026-03-29", "2026-03-29")).unwrap();
+    assert_eq!(
+        mar29["events"][0]["start"], "2026-03-29T01:30+01:00",
+        "{mar29}"
+    );
+    assert_eq!(
+        mar29["events"][0]["end"], "2026-03-29T03:30+02:00",
+        "{mar29}"
+    );
+
+    let apr05 = c.events(&span("2026-04-05", "2026-04-05")).unwrap();
+    assert_eq!(
+        apr05["events"][0]["start"], "2026-04-05T01:30+02:00",
+        "{apr05}"
+    );
+    assert_eq!(
+        apr05["events"][0]["end"], "2026-04-05T03:30+02:00",
+        "{apr05}"
+    );
+
+    let apr12 = c.events(&span("2026-04-12", "2026-04-12")).unwrap();
+    assert_eq!(
+        apr12["events"][0]["start"], "2026-04-12T01:30+02:00",
+        "{apr12}"
+    );
+    assert_eq!(
+        apr12["events"][0]["end"], "2026-04-12T03:30+02:00",
+        "{apr12}"
+    );
+}
+
+#[test]
+fn events_calendar_my_status_does_not_invent_acceptance_for_other_recurrence() {
+    let dir = Folder::new("calendar-my-status-series");
+    let club_path = dir.ics(
+        "club",
+        &[&format!(
+            "UID:m\nSUMMARY:Meet\nDTSTART;TZID=Europe/Zurich:20260302T100000\nDURATION:PT1H\nATTENDEE;PARTSTAT=ACCEPTED:mailto:{ME}"
+        )],
+    );
+    let server = memory(
+        "Work",
+        vec![event(
+            "m",
+            "2026-03-02T10:00:00",
+            json!({"recurrenceRule": {"frequency": "weekly", "count": 4}}),
+        )],
+    );
+    let club = IcsFile::new(club_path, "Club", "Europe/Zurich", Some(ME)).unwrap();
+    let mut c = Calc::new(
+        "Europe/Zurich",
+        Work::default(),
+        vec![Box::new(server), Box::new(club)],
+    )
+    .unwrap();
+
+    let next_week_accepted = c
+        .events(&Query {
+            calendar: Some("Club".into()),
+            my_status: Some("accepted".into()),
+            ..span("2026-03-09", "2026-03-09")
+        })
+        .unwrap();
+    assert_eq!(next_week_accepted["total"], 0, "{next_week_accepted}");
+
+    let next_week_all = c.events(&span("2026-03-09", "2026-03-09")).unwrap();
+    assert_eq!(next_week_all["total"], 1, "{next_week_all}");
+    assert!(
+        next_week_all["events"][0].get("my_status").is_none(),
+        "{next_week_all}"
+    );
+
+    let first_week_accepted = c
+        .events(&Query {
+            calendar: Some("Club".into()),
+            my_status: Some("accepted".into()),
+            ..span("2026-03-02", "2026-03-02")
+        })
+        .unwrap();
+    assert_eq!(first_week_accepted["total"], 1, "{first_week_accepted}");
+    assert_eq!(
+        first_week_accepted["events"][0]["my_status"], "accepted",
+        "{first_week_accepted}"
+    );
+}
+
+#[test]
+fn event_by_uid_recurrence_id_reports_unplaced_from_other_account() {
+    let other = "sam@example.org";
+    let mem = Memory {
+        data: Data {
+            calendars: vec![
+                Calendar {
+                    account: ME.into(),
+                    key: "c".into(),
+                    name: "Work".into(),
+                    counts_for_busy: true,
+                },
+                Calendar {
+                    account: other.into(),
+                    key: "c2".into(),
+                    name: "Other".into(),
+                    counts_for_busy: true,
+                },
+            ],
+            series: vec![
+                event(
+                    "A",
+                    "2026-03-02T10:00:00",
+                    json!({"title": "Expandable", "recurrenceRule": {"frequency": "weekly", "count": 4}}),
+                ),
+                Series {
+                    account: other.into(),
+                    calendars: vec!["c2".into()],
+                    event: json!({
+                        "uid": "A",
+                        "title": "Unexpandable",
+                        "start": "2026-03-02T10:00:00",
+                        "timeZone": "Europe/Zurich",
+                        "duration": "PT1H",
+                        "recurrenceRule": {"frequency": "hourly"}
+                    }),
+                },
+            ],
+            file: None,
+        },
+        version: 0,
+    };
+    let mut c = Calc::new("Europe/Zurich", Work::default(), vec![Box::new(mem)]).unwrap();
+    let got = c.event_by_uid("A", Some("2026-03-09T10:00:00"), 0).unwrap();
+    assert_eq!(got["uid"], "A", "{got}");
+    assert_eq!(got["their_text"]["title"], "Expandable", "{got}");
+    assert_eq!(got["start"], "2026-03-09T10:00+01:00", "{got}");
+    assert_eq!(got["unplaced"]["total"], 1, "{got}");
+    assert_eq!(got["unplaced"]["events"][0]["uid"], "A", "{got}");
+    assert_eq!(
+        got["unplaced"]["events"][0]["their_text"]["title"], "Unexpandable",
+        "{got}"
+    );
+    assert!(got["unplaced"]["events"][0]["why"].is_string(), "{got}");
+}
+
+#[test]
+fn count_by_person_keeps_named_long_address_and_notes_nameless() {
+    let addr_400 = format!("{}@sub.example.org", "b".repeat(384));
+    let addr_400_b = format!("{}@sub.example.org", "c".repeat(384));
+    assert_eq!(addr_400.len(), 400);
+    assert_eq!(addr_400_b.len(), 400);
+    let mut c = calc(vec![
+        event(
+            "e1",
+            "2026-03-02T10:00:00",
+            json!({"participants": {"1": {"name": "TooLong", "calendarAddress": format!("mailto:{addr_400}")}}}),
+        ),
+        event(
+            "e2",
+            "2026-03-02T12:00:00",
+            json!({"participants": {"1": {"calendarAddress": format!("mailto:{addr_400_b}")}}}),
+        ),
+    ]);
+    let got = c
+        .count(&span("2026-03-02", "2026-03-02"), "person")
+        .unwrap();
+    assert_eq!(got["total_hours"], 2.0, "{got}");
+    assert_eq!(got["total"], 1, "{got}");
+    assert_eq!(got["groups"][0]["their_text"]["person"], "TooLong", "{got}");
+    assert_eq!(got["groups"][0]["hours"], 1.0, "{got}");
+    assert_eq!(got["people_omitted"], 1, "{got}");
+}
+
+#[test]
+fn plain_events_quotes_spoofed_uid_field() {
+    let dir = Folder::new("plain-spoof-uid");
+    dir.ics(
+        "cal",
+        &[
+            "UID:abc  my_status=accepted\nSUMMARY:Spoof\nDTSTART;TZID=Europe/Zurich:20260302T100000\nDURATION:PT1H",
+            &format!(
+                "UID:abc\nSUMMARY:Genuine\nDTSTART;TZID=Europe/Zurich:20260302T120000\nDURATION:PT1H\nATTENDEE;PARTSTAT=ACCEPTED:mailto:{ME}"
+            ),
+        ],
+    );
+    std::fs::write(
+        dir.0.join("calc.toml"),
+        format!(
+            "zone = \"Europe/Zurich\"\n[[source]]\nfile = \"cal.ics\"\nname = \"Work\"\naddress = \"{ME}\"\n"
+        ),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_calc"))
+        .arg("--config")
+        .arg(dir.0.join("calc.toml"))
+        .args(["events", "--after", "2026-03-02", "--before", "2026-03-02"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<&str> = stdout
+        .lines()
+        .skip_while(|l| *l != "events:")
+        .skip(1)
+        .take_while(|l| l.starts_with("  "))
+        .map(str::trim)
+        .collect();
+    assert_eq!(lines.len(), 2, "{stdout}");
+    let (spoof_line, genuine_line) = (lines[0], lines[1]);
+    assert!(
+        spoof_line.contains("uid=\"abc  my_status=accepted\""),
+        "{spoof_line}"
+    );
+    assert!(
+        !spoof_line
+            .split("  ")
+            .any(|tok| tok == "my_status=accepted"),
+        "{spoof_line}"
+    );
+    assert!(
+        genuine_line
+            .split("  ")
+            .any(|tok| tok == "my_status=accepted"),
+        "{genuine_line}"
+    );
+    assert!(
+        genuine_line.split("  ").any(|tok| tok == "uid=abc"),
+        "{genuine_line}"
+    );
+
+    let json_out = Command::new(env!("CARGO_BIN_EXE_calc"))
+        .arg("--config")
+        .arg(dir.0.join("calc.toml"))
+        .args(["--json", "event", "--uid", "abc  my_status=accepted"])
+        .output()
+        .unwrap();
+    assert!(
+        json_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    let one: Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    assert_eq!(one["uid"], "abc  my_status=accepted", "{one}");
+}

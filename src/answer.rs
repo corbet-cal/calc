@@ -104,6 +104,13 @@ fn local_id(series: &Value, lone: &Value) -> Option<DateTime> {
     }
 }
 
+/// Whether the event carries a recurrence rule or overrides.
+fn is_recurring(event: &Value) -> bool {
+    ["recurrenceRule", "recurrenceRules", "recurrenceOverrides"]
+        .iter()
+        .any(|k| !event[*k].is_null())
+}
+
 /// Whether the event can be placed as far as its start and zone go.
 fn whole(event: &Value) -> bool {
     event[calz::UNREADABLE].is_null()
@@ -592,10 +599,21 @@ impl Calc {
 
     fn day_end(&self, date: Date, text: &str) -> Result<Timestamp> {
         let next = date.tomorrow().or_else(|_| invalid_time(text))?;
-        self.zone
-            .to_ambiguous_timestamp(next.to_datetime(Time::midnight()))
-            .later()
-            .or_else(|_| invalid_time(text))
+        let at = self
+            .zone
+            .to_ambiguous_timestamp(next.to_datetime(Time::midnight()));
+        let first = at.compatible().or_else(|_| invalid_time(text))?;
+        let later = at.later().or_else(|_| invalid_time(text))?;
+        // Keep a repeated late evening of `date` when a fall-back just after midnight returns to `date`.
+        if later > first
+            && later
+                .checked_sub(SignedDuration::from_nanos(1))
+                .ok()
+                .is_some_and(|t| t.to_zoned_datetime(self.zone.clone()).date() == date)
+        {
+            return Ok(later);
+        }
+        Ok(first)
     }
 
     fn date_only(text: &str) -> Option<Date> {
@@ -766,21 +784,80 @@ impl Calc {
                 .any(|p| !is_own(p, own) && person.iter().any(|w| names(p, w))))
     }
 
-    fn copy_status(&self, copy: &Copy, id: Option<&str>) -> Option<&'static str> {
+    fn event_zone(&self, source: usize, index: usize) -> TimeZone {
+        let event = &self.held[source].data.series[index].event;
+        ["recurrenceIdTimeZone", "timeZone"]
+            .iter()
+            .find_map(|k| event[*k].as_str().and_then(calz::zone))
+            .unwrap_or_else(|| self.floating_zone(&self.held[source], index).clone())
+    }
+
+    fn copy_status(&self, source: usize, o: &Occurrence, copy: &Copy) -> Option<&'static str> {
         let own = self.owner_of(copy.source, copy.index)?;
         let series = &self.held[copy.source].data.series[copy.index].event;
         let base = series.as_object()?;
-        let change = id.and_then(|id| series["recurrenceOverrides"][id].as_object());
-        if change.is_some_and(|c| c.get("excluded") == Some(&Value::Bool(true))) {
+        if o.recurrence_id.is_none() && !is_recurring(series) {
+            return my_status(&expand::people(&Members::new(base.clone())), Some(own));
+        }
+        let copy_zone = self.event_zone(copy.source, copy.index);
+        let copy_at: DateTime = match o.recurrence_id.as_deref() {
+            Some(rid) => {
+                let rid_dt: DateTime = rid.parse().ok()?;
+                let win_zone = self.event_zone(source, o.index);
+                if win_zone == copy_zone {
+                    rid_dt
+                } else {
+                    win_zone
+                        .to_ambiguous_timestamp(rid_dt)
+                        .compatible()
+                        .ok()?
+                        .to_zoned_datetime(copy_zone.clone())
+                        .datetime()
+                }
+            }
+            None => o.start.to_zoned_datetime(copy_zone.clone()).datetime(),
+        };
+        if !is_recurring(series) {
+            let own_at: DateTime = lone_occurrence(series)
+                .or_else(|| series["start"].as_str())?
+                .parse()
+                .ok()?;
+            if own_at != copy_at {
+                return None;
+            }
+            return my_status(&expand::people(&Members::new(base.clone())), Some(own));
+        }
+        let copy_key = copy_at.strftime("%Y-%m-%dT%H:%M:%S").to_string();
+        if series["recurrenceOverrides"][&copy_key]["excluded"] == true {
             return None;
         }
-        let mut merged = base.clone();
-        if let Some(change) = change {
-            for (k, v) in change {
-                merged.insert(k.clone(), v.clone());
-            }
-        }
-        my_status(&expand::people(&Members::new(merged)), Some(own))
+        let mut times = vec![copy_at];
+        times.extend(
+            series["recurrenceOverrides"][&copy_key]["start"]
+                .as_str()
+                .and_then(|t| t.parse::<DateTime>().ok()),
+        );
+        let around = |at: Option<&DateTime>, days: i64| {
+            at.and_then(|at| at.to_zoned_datetime(copy_zone.clone()).ok())
+                .and_then(|z| z.checked_add(days.days()).ok())
+                .map(|z| z.timestamp())
+        };
+        let (Some(from), Some(to)) = (
+            around(times.iter().min(), -2),
+            around(times.iter().max(), 2),
+        ) else {
+            return None;
+        };
+        let found = calz::expand(
+            base,
+            (from, to),
+            self.floating_zone(&self.held[copy.source], copy.index),
+        );
+        let occ = found
+            .occurrences
+            .into_iter()
+            .find(|occ| occ.recurrence_id.as_deref() == Some(copy_key.as_str()))?;
+        my_status(&expand::people(&occ.event), Some(own))
     }
 
     fn occurrence_my_status(
@@ -792,7 +869,6 @@ impl Calc {
         let win_status = self
             .owner_of(source, o.index)
             .and_then(|own| my_status(&o.people(), Some(own)));
-        let id = o.recurrence_id.as_deref();
         if let Some(wanted) = calendar {
             let win_in_wanted = self
                 .calendars_of(source, o.index)
@@ -809,7 +885,7 @@ impl Calc {
                         .iter()
                         .any(|cal| Self::is_calendar(cal, wanted))
                 })
-                .find_map(|c| self.copy_status(c, id))
+                .find_map(|c| self.copy_status(source, o, c))
             {
                 return Some(status);
             }
@@ -818,7 +894,7 @@ impl Calc {
         win_status.or_else(|| {
             self.copies(source, o.index)
                 .filter(|c| c.source != source)
-                .find_map(|c| self.copy_status(c, id))
+                .find_map(|c| self.copy_status(source, o, c))
         })
     }
 
@@ -1208,17 +1284,11 @@ impl Calc {
         if instant.is_none() && local.is_none() {
             return invalid_time(wanted);
         }
-        let zone_of = |event: &Value, source: usize, index: usize| {
-            ["recurrenceIdTimeZone", "timeZone"]
-                .iter()
-                .find_map(|k| event[*k].as_str().and_then(calz::zone))
-                .unwrap_or_else(|| self.floating_zone(&self.held[source], index).clone())
-        };
         // the times to look around: the named one, and where it was moved to
         let mut times = Vec::new();
         for &(s, i) in &stored {
             let event = &self.held[s].data.series[i].event;
-            let zone = zone_of(event, s, i);
+            let zone = self.event_zone(s, i);
             let Some(at) = instant
                 .map(|t| t.to_zoned_datetime(zone).datetime())
                 .or(local)
@@ -1248,8 +1318,10 @@ impl Calc {
         let mut unplaced = Vec::new();
         for &(s, i) in &stored {
             let mut own = Vec::new();
-            self.expand_one(s, i, (from, to), &mut own, &mut unplaced);
+            let mut own_unplaced = Vec::new();
+            self.expand_one(s, i, (from, to), &mut own, &mut own_unplaced);
             tagged.extend(own.into_iter().map(|o| (s, o)));
+            unplaced.extend(own_unplaced.into_iter().map(|u| (s, u)));
         }
         let mut matched: Vec<(usize, Occurrence)> = tagged
             .into_iter()
@@ -1262,8 +1334,7 @@ impl Calc {
                     return false;
                 };
                 if let Some(want_ts) = instant {
-                    let event = &self.held[*s].data.series[o.index].event;
-                    let zone = zone_of(event, *s, o.index);
+                    let zone = self.event_zone(*s, o.index);
                     zone.to_ambiguous_timestamp(r).compatible().ok() == Some(want_ts)
                 } else {
                     local == Some(r)
@@ -1272,7 +1343,7 @@ impl Calc {
             .collect();
         matched.sort_by(|a, b| (a.1.start, &a.1.id).cmp(&(b.1.start, &b.1.id)));
         if matched.is_empty() && !unplaced.is_empty() {
-            let reasons: BTreeSet<&str> = unplaced.iter().map(|u| u.why).collect();
+            let reasons: BTreeSet<&str> = unplaced.iter().map(|(_, u)| u.why).collect();
             let reasons: Vec<&str> = reasons.into_iter().collect();
             return error(format!(
                 "the event with this uid could not be expanded ({}), so it is not known whether it has an occurrence at this recurrence_id. Leave `recurrence_id` out to see the series and its rule.",
@@ -1286,11 +1357,15 @@ impl Calc {
                 self.full(&id, text_from, s, o.index, Some(o))
             })
             .collect();
-        self.answer_event(
+        let mut out = self.answer_event(
             all,
             None,
             "the event with this uid has no occurrence at this recurrence_id. Leave `recurrence_id` out to see the series and its rule, or list its times with `events`.",
-        )
+        )?;
+        if !unplaced.is_empty() {
+            out["unplaced"] = self.unplaced(&unplaced);
+        }
+        Ok(out)
     }
 
     /// Everything about one stored event, or one occurrence of it.
@@ -1481,7 +1556,7 @@ impl Calc {
         let found = self.find(query, from, to)?;
         // (milliseconds, timed events, all-day events)
         let mut groups = BTreeMap::<String, (i64, u64, u64)>::new();
-        let (mut total, mut days) = (0i64, 0u64);
+        let (mut total, mut days, mut people_omitted) = (0i64, 0u64, 0u64);
         for (source, o) in &found.occurrences {
             let own = self.owner_of(*source, o.index);
             let declined = own.is_some_and(|own| {
@@ -1519,16 +1594,28 @@ impl Calc {
                         .map(|c| (short(&c.name), length)),
                 ),
                 "person" => {
-                    let mut people: Vec<String> = o
-                        .people()
-                        .into_iter()
-                        .filter(|p| !is_own(p, own))
-                        .filter_map(|p| match p.address {
-                            Some(a) if a.chars().count() <= ADDRESS => Some(a),
-                            Some(_) => None,
-                            None => p.name.map(|n| short(&n)),
-                        })
-                        .collect();
+                    let mut people: Vec<String> = Vec::new();
+                    for p in o.people().into_iter().filter(|p| !is_own(p, own)) {
+                        match p.address {
+                            Some(a) if a.chars().count() <= ADDRESS => people.push(a),
+                            Some(_) => {
+                                if let Some(name) =
+                                    p.name.as_deref().filter(|n| !n.trim().is_empty())
+                                {
+                                    people.push(short(name));
+                                } else {
+                                    people_omitted += 1;
+                                }
+                            }
+                            None => {
+                                if let Some(name) =
+                                    p.name.as_deref().filter(|n| !n.trim().is_empty())
+                                {
+                                    people.push(short(name));
+                                }
+                            }
+                        }
+                    }
                     people.sort();
                     people.dedup();
                     keys.extend(people.into_iter().map(|p| (p, length)));
@@ -1597,6 +1684,9 @@ impl Calc {
                              "rows_exceed_total": exceed,
                              "certain": found.unplaced.is_empty()});
         next_offset(&mut out, offset, count, total_groups);
+        if people_omitted > 0 {
+            out["people_omitted"] = json!(people_omitted);
+        }
         if !found.unplaced.is_empty() {
             out["unplaced"] = self.unplaced(&found.unplaced);
         }

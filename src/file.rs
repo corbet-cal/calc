@@ -6,7 +6,7 @@ use cali::{Class, Limits, Report};
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufReader;
 use std::path::PathBuf;
 
@@ -215,18 +215,7 @@ fn unescape_text(value: &str) -> String {
     out
 }
 
-fn parse_floating_datetime(head: &str, value: &str) -> Option<DateTime> {
-    let mut parts = head.split(';');
-    let _name = parts.next()?;
-    for param in parts {
-        let (key, val) = param.split_once('=').unwrap_or((param, ""));
-        if key.eq_ignore_ascii_case("TZID") {
-            return None;
-        }
-        if key.eq_ignore_ascii_case("VALUE") && !val.eq_ignore_ascii_case("DATE-TIME") {
-            return None;
-        }
-    }
+fn parse_ics_datetime(value: &str) -> Option<DateTime> {
     if value.len() != 15 || value.as_bytes()[8] != b'T' || !value.is_ascii() {
         return None;
     }
@@ -240,6 +229,54 @@ fn parse_floating_datetime(head: &str, value: &str) -> Option<DateTime> {
         &value[13..15]
     );
     formatted.parse().ok()
+}
+
+fn parse_floating_datetime(head: &str, value: &str) -> Option<DateTime> {
+    let mut parts = head.split(';');
+    let _name = parts.next()?;
+    for param in parts {
+        let (key, val) = param.split_once('=').unwrap_or((param, ""));
+        if key.eq_ignore_ascii_case("TZID") {
+            return None;
+        }
+        if key.eq_ignore_ascii_case("VALUE") && !val.eq_ignore_ascii_case("DATE-TIME") {
+            return None;
+        }
+    }
+    parse_ics_datetime(value)
+}
+
+fn parse_recurrence_id(head: &str, value: &str, zone: &TimeZone) -> Option<DateTime> {
+    let mut tzid: Option<&str> = None;
+    let mut parts = head.split(';');
+    let _name = parts.next()?;
+    for param in parts {
+        let (key, val) = param.split_once('=').unwrap_or((param, ""));
+        if key.eq_ignore_ascii_case("TZID") {
+            tzid = Some(val.trim_matches('"'));
+        } else if key.eq_ignore_ascii_case("VALUE") && !val.eq_ignore_ascii_case("DATE-TIME") {
+            return None;
+        }
+    }
+    if let Some(stem) = value.strip_suffix('Z')
+        && tzid.is_none()
+    {
+        let dt = parse_ics_datetime(stem)?;
+        return TimeZone::UTC
+            .to_ambiguous_timestamp(dt)
+            .compatible()
+            .ok()
+            .map(|ts| ts.to_zoned_datetime(zone.clone()).datetime());
+    }
+    if let Some(tz) = tzid {
+        let dt = parse_ics_datetime(value)?;
+        let own = calz::zone(tz)?;
+        return dt
+            .to_zoned_datetime(own)
+            .ok()
+            .map(|z| z.with_time_zone(zone.clone()).datetime());
+    }
+    parse_floating_datetime(head, value)
 }
 
 fn iso_seconds(total: i64) -> String {
@@ -262,6 +299,34 @@ fn iso_seconds(total: i64) -> String {
     out
 }
 
+struct RawVevent {
+    uid: String,
+    recurrence_id: Option<DateTime>,
+    dtstarts: Vec<DateTime>,
+    dtends: Vec<DateTime>,
+    has_duration: bool,
+    has_dtend: bool,
+}
+
+fn floating_duration_fix(start: DateTime, end: DateTime, zone: &TimeZone) -> Option<Value> {
+    if end < start {
+        return None;
+    }
+    let s_ts = zone.to_ambiguous_timestamp(start).compatible().ok()?;
+    let e_ts = zone.to_ambiguous_timestamp(end).compatible().ok()?;
+    let sc_ts = TimeZone::UTC
+        .to_ambiguous_timestamp(start)
+        .compatible()
+        .ok()?;
+    let ec_ts = TimeZone::UTC
+        .to_ambiguous_timestamp(end)
+        .compatible()
+        .ok()?;
+    let zoned_secs = e_ts.duration_since(s_ts).as_secs();
+    let civil_secs = ec_ts.duration_since(sc_ts).as_secs();
+    (zoned_secs != civil_secs && zoned_secs >= 0).then(|| json!(iso_seconds(zoned_secs)))
+}
+
 fn patch_floating_durations(
     events: &mut [serde_json::Map<String, Value>],
     bytes: &[u8],
@@ -274,6 +339,9 @@ fn patch_floating_durations(
     let mut recurrence_id: Option<DateTime> = None;
     let mut dtstarts: Vec<DateTime> = Vec::new();
     let mut dtends: Vec<DateTime> = Vec::new();
+    let mut has_duration = false;
+    let mut has_dtend = false;
+    let mut vevents: Vec<RawVevent> = Vec::new();
 
     for line in &lines {
         let Some((head, value)) = line.split_once(':') else {
@@ -288,62 +356,23 @@ fn patch_floating_durations(
                 recurrence_id = None;
                 dtstarts.clear();
                 dtends.clear();
+                has_duration = false;
+                has_dtend = false;
             }
             continue;
         }
         if prop.eq_ignore_ascii_case("END") {
             if vevent_depth == Some(depth) && value.eq_ignore_ascii_case("VEVENT") {
                 vevent_depth = None;
-                if let (Some(u), [start], [end]) =
-                    (uid.take(), dtstarts.as_slice(), dtends.as_slice())
-                    && end >= start
-                    && let (Ok(s_ts), Ok(e_ts), Ok(sc_ts), Ok(ec_ts)) = (
-                        zone.to_ambiguous_timestamp(*start).compatible(),
-                        zone.to_ambiguous_timestamp(*end).compatible(),
-                        TimeZone::UTC.to_ambiguous_timestamp(*start).compatible(),
-                        TimeZone::UTC.to_ambiguous_timestamp(*end).compatible(),
-                    )
-                {
-                    let zoned_secs = e_ts.duration_since(s_ts).as_secs();
-                    let civil_secs = ec_ts.duration_since(sc_ts).as_secs();
-                    if zoned_secs != civil_secs && zoned_secs >= 0 {
-                        let start_str = start.strftime("%Y-%m-%dT%H:%M:%S").to_string();
-                        let rid_str =
-                            recurrence_id.map(|r| r.strftime("%Y-%m-%dT%H:%M:%S").to_string());
-                        let fixed = json!(iso_seconds(zoned_secs));
-                        for ev in events.iter_mut() {
-                            if ev.get("uid").and_then(Value::as_str) != Some(&u) {
-                                continue;
-                            }
-                            if let Some(ref rid) = rid_str {
-                                if ev.get("recurrenceId").and_then(Value::as_str) == Some(rid)
-                                    && ev.get("start").and_then(Value::as_str) == Some(&start_str)
-                                    && ev.get("timeZone").is_none_or(Value::is_null)
-                                    && ev.get("showWithoutTime") != Some(&Value::Bool(true))
-                                    && ev.get(calz::UNREADABLE).is_none_or(Value::is_null)
-                                {
-                                    ev.insert("duration".to_owned(), fixed.clone());
-                                } else if let Some(ov) = ev
-                                    .get_mut("recurrenceOverrides")
-                                    .and_then(Value::as_object_mut)
-                                    .and_then(|m| m.get_mut(rid))
-                                    .and_then(Value::as_object_mut)
-                                    && ov.get("start").and_then(Value::as_str) == Some(&start_str)
-                                    && ov.get("timeZone").is_none_or(Value::is_null)
-                                    && ov.get("showWithoutTime") != Some(&Value::Bool(true))
-                                {
-                                    ov.insert("duration".to_owned(), fixed.clone());
-                                }
-                            } else if ev.get("recurrenceId").is_none_or(Value::is_null)
-                                && ev.get("start").and_then(Value::as_str) == Some(&start_str)
-                                && ev.get("timeZone").is_none_or(Value::is_null)
-                                && ev.get("showWithoutTime") != Some(&Value::Bool(true))
-                                && ev.get(calz::UNREADABLE).is_none_or(Value::is_null)
-                            {
-                                ev.insert("duration".to_owned(), fixed.clone());
-                            }
-                        }
-                    }
+                if let Some(u) = uid.take() {
+                    vevents.push(RawVevent {
+                        uid: u,
+                        recurrence_id,
+                        dtstarts: std::mem::take(&mut dtstarts),
+                        dtends: std::mem::take(&mut dtends),
+                        has_duration,
+                        has_dtend,
+                    });
                 }
             }
             depth = depth.saturating_sub(1);
@@ -355,15 +384,138 @@ fn patch_floating_durations(
         if prop.eq_ignore_ascii_case("UID") {
             uid = Some(unescape_text(value));
         } else if prop.eq_ignore_ascii_case("RECURRENCE-ID") {
-            recurrence_id = parse_floating_datetime(head, value);
+            recurrence_id = parse_recurrence_id(head, value, zone);
         } else if prop.eq_ignore_ascii_case("DTSTART") {
             if let Some(dt) = parse_floating_datetime(head, value) {
                 dtstarts.push(dt);
             }
-        } else if prop.eq_ignore_ascii_case("DTEND")
-            && let Some(dt) = parse_floating_datetime(head, value)
-        {
-            dtends.push(dt);
+        } else if prop.eq_ignore_ascii_case("DTEND") {
+            has_dtend = true;
+            if let Some(dt) = parse_floating_datetime(head, value) {
+                dtends.push(dt);
+            }
+        } else if prop.eq_ignore_ascii_case("DURATION") {
+            has_duration = true;
+        }
+    }
+
+    let standalone: BTreeSet<(String, String)> = events
+        .iter()
+        .filter_map(|ev| {
+            let u = ev.get("uid")?.as_str()?;
+            let r = ev.get("recurrenceId")?.as_str()?;
+            Some((u.to_owned(), r.to_owned()))
+        })
+        .collect();
+
+    // Pass 1: patch master VEVENTs and pin explicit-duration overrides to the old master duration.
+    for v in &vevents {
+        if v.recurrence_id.is_some() || v.has_duration {
+            continue;
+        }
+        let ([start], [end]) = (v.dtstarts.as_slice(), v.dtends.as_slice()) else {
+            continue;
+        };
+        let Some(fixed) = floating_duration_fix(*start, *end, zone) else {
+            continue;
+        };
+        let start_str = start.strftime("%Y-%m-%dT%H:%M:%S").to_string();
+        for ev in events.iter_mut() {
+            if ev.get("uid").and_then(Value::as_str) != Some(&v.uid)
+                || ev.get("recurrenceId").is_some_and(|r| !r.is_null())
+                || ev.get("start").and_then(Value::as_str) != Some(&start_str)
+                || ev.get("timeZone").is_some_and(|t| !t.is_null())
+                || ev.get("showWithoutTime") == Some(&Value::Bool(true))
+                || ev.get(calz::UNREADABLE).is_some_and(|u| !u.is_null())
+            {
+                continue;
+            }
+            let old_duration = ev.get("duration").cloned();
+            if let Some(old) = old_duration {
+                for o in &vevents {
+                    if o.uid != v.uid || !(o.has_duration || o.has_dtend) {
+                        continue;
+                    }
+                    let Some(rid_dt) = o.recurrence_id else {
+                        continue;
+                    };
+                    let rid = rid_dt.strftime("%Y-%m-%dT%H:%M:%S").to_string();
+                    if let Some(ov) = ev
+                        .get_mut("recurrenceOverrides")
+                        .and_then(Value::as_object_mut)
+                        .and_then(|m| m.get_mut(&rid))
+                        .and_then(Value::as_object_mut)
+                    {
+                        if ov.get("excluded") != Some(&Value::Bool(true))
+                            && !ov.contains_key("duration")
+                        {
+                            ov.insert("duration".to_owned(), old.clone());
+                        }
+                    } else if !standalone.contains(&(v.uid.clone(), rid.clone()))
+                        && calz::has_instances(ev, &[rid_dt]).first() == Some(&true)
+                    {
+                        // `cali` omits overrides whose fields equal the unpatched master.
+                        if !ev.get("recurrenceOverrides").is_some_and(Value::is_object) {
+                            ev.insert("recurrenceOverrides".to_owned(), json!({}));
+                        }
+                        if let Some(map) = ev
+                            .get_mut("recurrenceOverrides")
+                            .and_then(Value::as_object_mut)
+                        {
+                            map.insert(rid, json!({"duration": old.clone()}));
+                        }
+                    }
+                }
+            }
+            ev.insert("duration".to_owned(), fixed.clone());
+        }
+    }
+
+    // Pass 2: patch override VEVENTs whose own floating DTSTART/DTEND spans a DST shift.
+    for v in &vevents {
+        if v.has_duration {
+            continue;
+        }
+        let Some(rid_dt) = v.recurrence_id else {
+            continue;
+        };
+        let ([start], [end]) = (v.dtstarts.as_slice(), v.dtends.as_slice()) else {
+            continue;
+        };
+        let Some(fixed) = floating_duration_fix(*start, *end, zone) else {
+            continue;
+        };
+        let start_str = start.strftime("%Y-%m-%dT%H:%M:%S").to_string();
+        let rid = rid_dt.strftime("%Y-%m-%dT%H:%M:%S").to_string();
+        for ev in events.iter_mut() {
+            if ev.get("uid").and_then(Value::as_str) != Some(&v.uid)
+                || ev.get(calz::UNREADABLE).is_some_and(|u| !u.is_null())
+            {
+                continue;
+            }
+            if ev.get("recurrenceId").and_then(Value::as_str) == Some(&rid)
+                && ev.get("start").and_then(Value::as_str) == Some(&start_str)
+                && ev.get("timeZone").is_none_or(Value::is_null)
+                && ev.get("showWithoutTime") != Some(&Value::Bool(true))
+            {
+                ev.insert("duration".to_owned(), fixed.clone());
+            } else {
+                let ev_zone_null = ev.get("timeZone").is_none_or(Value::is_null);
+                let ev_all_day = ev.get("showWithoutTime") == Some(&Value::Bool(true));
+                if let Some(ov) = ev
+                    .get_mut("recurrenceOverrides")
+                    .and_then(Value::as_object_mut)
+                    .and_then(|m| m.get_mut(&rid))
+                    .and_then(Value::as_object_mut)
+                    && ov.get("start").and_then(Value::as_str).unwrap_or(&rid) == start_str
+                    && ov.get("timeZone").map_or(ev_zone_null, Value::is_null)
+                    && ov
+                        .get("showWithoutTime")
+                        .map_or(!ev_all_day, |w| w != &Value::Bool(true))
+                {
+                    ov.insert("duration".to_owned(), fixed.clone());
+                }
+            }
         }
     }
 }
