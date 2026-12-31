@@ -8,10 +8,10 @@ publish = false
 
 [dependencies]
 # The family's nouns, and the shared JMAP client of the mail tools.
-cal = { git = "https://git.corbet.ch/corbet-cal/cal.git", rev = "a284a32989f762c60effec9704469e8ddeecd315" }
-cali = { git = "https://git.corbet.ch/corbet-cal/cali.git", rev = "3696e74fa4f6793fe6680f9bf026313e4a2dea03" }
+cal = { git = "https://git.corbet.ch/corbet-cal/cal.git", rev = "aa48952a4f428e81ceb7f6944db106fdbd7ec777" }
+cali = { git = "https://git.corbet.ch/corbet-cal/cali.git", rev = "020993204dcdefb64ea9c703c4df60c07b463e0b" }
 calz = { git = "https://git.corbet.ch/corbet-cal/calz.git", rev = "07ec0c6dfaa159050c7ff8ab1049e9919c93e853" }
-cmll = { git = "https://git.corbet.ch/corbet-mail/cmll.git", rev = "a885a7ea2a5fa09f3d07453324e2ac589e79e89a" }
+cmll = { git = "https://git.corbet.ch/corbet-mail/cmll.git", rev = "01794d2cb2f545bf031cdd845a8b0ff65bba36a2" }
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 # With the zones built in, for systems that have none installed; theirs come first.
 jiff = { version = "1", features = ["tzdb-bundle-always"] }

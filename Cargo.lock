@@ -38,7 +38,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 [[package]]
 name = "cal"
 version = "0.5.0"
-source = "git+https://git.corbet.ch/corbet-cal/cal.git?rev=a284a32989f762c60effec9704469e8ddeecd315#a284a32989f762c60effec9704469e8ddeecd315"
+source = "git+https://git.corbet.ch/corbet-cal/cal.git?rev=aa48952a4f428e81ceb7f6944db106fdbd7ec777#aa48952a4f428e81ceb7f6944db106fdbd7ec777"
 dependencies = [
  "getrandom 0.4.4",
  "serde",
@@ -64,7 +64,7 @@ dependencies = [
 [[package]]
 name = "cali"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-cal/cali.git?rev=3696e74fa4f6793fe6680f9bf026313e4a2dea03#3696e74fa4f6793fe6680f9bf026313e4a2dea03"
+source = "git+https://git.corbet.ch/corbet-cal/cali.git?rev=020993204dcdefb64ea9c703c4df60c07b463e0b#020993204dcdefb64ea9c703c4df60c07b463e0b"
 dependencies = [
  "calz",
  "clap",
@@ -137,7 +137,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 [[package]]
 name = "cmll"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-mail/cmll.git?rev=a885a7ea2a5fa09f3d07453324e2ac589e79e89a#a885a7ea2a5fa09f3d07453324e2ac589e79e89a"
+source = "git+https://git.corbet.ch/corbet-mail/cmll.git?rev=01794d2cb2f545bf031cdd845a8b0ff65bba36a2#01794d2cb2f545bf031cdd845a8b0ff65bba36a2"
 dependencies = [
  "base64",
  "httpdate",
